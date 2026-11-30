@@ -1,5 +1,7 @@
 // This project was developed with assistance from AI tools.
 
+import { apiPost } from './api-client';
+
 export interface WsMessage {
     type: 'done' | 'error' | 'tool_start' | 'tool_result' | string;
     content?: string;
@@ -19,11 +21,19 @@ export interface ChatWs {
 export interface ConnectChatOptions {
     /** JWT access token -- used when Keycloak is enabled */
     token?: string;
+    /** Short-lived one-time ticket from POST /api/ws-ticket (preferred over token) */
+    ticket?: string;
     /** Dev-mode identity fields (ignored when token is present) */
     devUserId?: string;
     devEmail?: string;
     devName?: string;
     appId?: string;
+}
+
+/** Exchange the current JWT (via auth headers) for a 30-second one-time WS ticket. */
+export async function fetchWsTicket(): Promise<string> {
+    const { ticket } = await apiPost<{ ticket: string }>('/api/ws-ticket');
+    return ticket;
 }
 
 export function connectChat(
@@ -34,10 +44,9 @@ export function connectChat(
 ): ChatWs {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams();
-    if (options?.token) {
-        // NOTE: JWT in query string is an accepted MVP trade-off. The WebSocket API
-        // does not support custom headers. For production, use a short-lived ticket
-        // token exchanged via REST, or send the JWT as the first WS message.
+    if (options?.ticket) {
+        params.set('ticket', options.ticket);
+    } else if (options?.token) {
         params.set('token', options.token);
     } else {
         // Dev mode: pass identity headers as query params

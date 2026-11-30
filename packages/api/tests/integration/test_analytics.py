@@ -6,6 +6,8 @@ results against a real database -- the class of bugs that mocked session
 tests cannot catch (JSONB extraction, GROUP BY, subquery joins, CASE).
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from db.enums import ApplicationStage, ConditionSeverity, ConditionStatus, DecisionType, LoanType
 from db.models import Application, AuditEvent, Condition, Decision
@@ -79,9 +81,7 @@ async def _seed_analytics_data(db_session):
 
     # Stage transition audit events for turn time calculation
     # app_closed: APPLICATION -> UNDERWRITING -> CLOSED
-    import datetime
-
-    base = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=30)
+    base = datetime.now(UTC) - timedelta(days=30)
     evt_to_uw = AuditEvent(
         event_type="stage_transition",
         user_id="system",
@@ -96,7 +96,7 @@ async def _seed_analytics_data(db_session):
         user_role="system",
         application_id=app_closed.id,
         event_data={"from_stage": "application", "to_stage": "underwriting"},
-        timestamp=base + datetime.timedelta(days=5),
+        timestamp=base + timedelta(days=5),
     )
     db_session.add_all([evt_to_uw, evt_to_uw2])
     await db_session.flush()
@@ -139,6 +139,7 @@ class TestPipelineSummaryIntegration:
         assert stage_map["underwriting"] == 1
         assert stage_map["denied"] == 1
         assert result.total_applications == 3
+        assert result.active_applications == 1
 
     async def test_should_compute_pull_through_from_real_data(self, db_session):
         """Pull-through rate computed correctly from real rows."""
@@ -148,6 +149,54 @@ class TestPipelineSummaryIntegration:
 
         # 1 closed out of 3 initiated = 33.3%
         assert result.pull_through_rate == pytest.approx(33.3, abs=0.1)
+
+    async def test_should_use_origination_cohort_and_recorded_closing_dates(self, db_session):
+        now = datetime.now(UTC)
+        older_app = Application(
+            stage=ApplicationStage.CLOSED,
+            created_at=now - timedelta(days=40),
+            closing_date=now - timedelta(days=20),
+            updated_at=now,
+        )
+        legacy_app = Application(
+            stage=ApplicationStage.CLOSED,
+            created_at=now - timedelta(days=15),
+            updated_at=now,
+        )
+        missing_close_date = Application(
+            stage=ApplicationStage.CLOSED,
+            created_at=now - timedelta(days=10),
+            updated_at=now,
+        )
+        active_app = Application(
+            stage=ApplicationStage.UNDERWRITING,
+            created_at=now - timedelta(days=5),
+        )
+        db_session.add_all([older_app, legacy_app, missing_close_date, active_app])
+        await db_session.flush()
+        db_session.add(
+            AuditEvent(
+                event_type="stage_transition",
+                application_id=legacy_app.id,
+                event_data={"from_stage": "signed", "to_stage": "closed"},
+                timestamp=now - timedelta(days=5),
+            )
+        )
+        db_session.add(
+            AuditEvent(
+                event_type="stage_transition",
+                application_id=missing_close_date.id,
+                event_data={"from_stage": "signed", "to_stage": "closed", "synthetic": True},
+                timestamp=now - timedelta(days=1),
+            )
+        )
+        await db_session.flush()
+
+        result = await get_pipeline_summary(db_session, days=30)
+
+        assert result.active_applications == 1
+        assert result.pull_through_rate == pytest.approx(66.7)
+        assert result.avg_days_to_close == pytest.approx(15.0)
 
     async def test_should_compute_turn_times_from_audit_events(self, db_session):
         """Turn times derived from real stage_transition audit events."""

@@ -45,6 +45,9 @@ class AgentState(MessagesState):
     user_id: str
     user_email: str
     user_name: str
+    application_id: int | None
+    application_context: str
+    application_answer: str
     tool_allowed_roles: dict[str, list[str]]
     decision_proposals: dict
 
@@ -150,9 +153,33 @@ def build_agent_graph_compiled(
         return "agent"
 
     async def agent(state: AgentState) -> dict:
-        """Call the LLM with tools bound."""
-        bound_llm = llm.bind_tools(tools)
-        messages = [SystemMessage(content=system_prompt), *state["messages"]]
+        """Return a verified workflow answer or call the LLM with tools bound."""
+        if answer := state.get("application_answer"):
+            return {"messages": [AIMessage(content=answer)]}
+
+        from langchain_core.messages import ToolMessage
+
+        # Force tool use on the first turn (no ToolMessages yet).
+        # Thinking-mode models (Qwen 3, o1-style) tend to skip tools unless required.
+        # On subsequent turns (tool results present), "auto" lets the model finish.
+        has_tool_results = any(isinstance(m, ToolMessage) for m in state["messages"])
+        # Borrower turns can answer from an application snapshot or ask for clarification.
+        allow_plain_reply = state.get("user_role") in {"prospect", "borrower"} or has_tool_results
+        tool_choice = "auto" if allow_plain_reply else "required"
+        bound_llm = llm.bind_tools(tools, tool_choice=tool_choice)
+        prompt = system_prompt
+        if context := state.get("application_context"):
+            prompt = f"{prompt}\n\n{context}"
+        history = [
+            message
+            for message in state["messages"]
+            if not (
+                message.type == "human"
+                and isinstance(message.content, str)
+                and message.content.startswith("[System context]")
+            )
+        ]
+        messages = [SystemMessage(content=prompt), *history]
 
         persona = state.get("user_role", "unknown")
         model_name = llm.model_name or "unknown"
@@ -187,6 +214,20 @@ def build_agent_graph_compiled(
 
         user_role = state.get("user_role", "")
         user_id = state.get("user_id", "anonymous")
+        application_id = state.get("application_id") if user_role == "borrower" else None
+        if application_id is not None and any(
+            call["args"].get("application_id", application_id) != application_id
+            for call in last.tool_calls
+        ):
+            return {
+                "messages": [
+                    AIMessage(
+                        content=f"This chat is for application #{application_id}. "
+                        "Open the other application before requesting changes to it."
+                    )
+                ]
+            }
+
         # Use graph-level defaults only -- never allow state to override roles
         roles_map = dict(tool_allowed_roles or {})
 
@@ -354,6 +395,17 @@ def build_agent_graph(
     agent_name = Settings().AGENT_NAME
     if agent_name:
         system_prompt = f"Your name is {agent_name}.\n\n{system_prompt}"
+
+    # Inject MIND context instruction when MIND is configured
+    from .mind_integration import is_mind_available
+
+    if is_mind_available() and any(tool.name == "mind_context" for tool in tools):
+        system_prompt += (
+            "\n\nMIND MEMORY TOOLS ACTIVE: Call mind_context at the start of a new "
+            "conversation to load relevant history about the user. "
+            "Call mind_remember after key decisions or events to persist them. "
+            "Call mind_query to search past context when needed."
+        )
 
     tool_allowed_roles: dict[str, list[str]] = {}
     for tool_cfg in config.get("tools", []):

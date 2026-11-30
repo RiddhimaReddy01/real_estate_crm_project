@@ -11,6 +11,7 @@ import logging
 
 from db import Application, ApplicationBorrower, Document
 from db.enums import DocumentStatus, DocumentType
+from db.models import DocumentFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,9 +19,10 @@ from ..core.config import settings
 from ..schemas.auth import UserContext
 from ..services.audit import write_audit_event
 from ..services.scope import apply_data_scope
-from ..services.storage import get_storage_service
+from ..services.storage import StorageService, get_storage_service
 
 logger = logging.getLogger(__name__)
+DATABASE_KEY_PREFIX = "db:"
 
 ALLOWED_CONTENT_TYPES = {
     "application/pdf",
@@ -91,6 +93,38 @@ async def get_document(
     )
     result = await session.execute(stmt)
     return result.unique().scalar_one_or_none()
+
+
+async def get_document_download_url(
+    session: AsyncSession,
+    user: UserContext,
+    document_id: int,
+    expires_in: int = 3600,
+) -> str | None:
+    """Return a presigned download URL for the document file."""
+    if user.data_scope.document_metadata_only:
+        raise DocumentAccessDenied("Document content access denied (metadata-only scope)")
+    doc = await get_document(session, user, document_id)
+    if doc is None or not doc.file_path:
+        return None
+    if doc.file_path.startswith(DATABASE_KEY_PREFIX):
+        return f"/api/applications/{doc.application_id}/documents/{doc.id}/preview"
+    storage = get_storage_service()
+    return await storage.get_download_url(doc.file_path, expires_in=expires_in)
+
+
+async def read_document_file(session: AsyncSession, doc: Document) -> bytes:
+    """Read the original file using the storage backend recorded on the document."""
+    if not doc.file_path:
+        raise FileNotFoundError
+    if doc.file_path.startswith(DATABASE_KEY_PREFIX):
+        data = await session.scalar(
+            select(DocumentFile.data).where(DocumentFile.document_id == doc.id)
+        )
+        if data is None:
+            raise FileNotFoundError
+        return data
+    return await get_storage_service().download_file(doc.file_path)
 
 
 def get_document_content(user: UserContext, document: Document) -> str | None:
@@ -223,13 +257,15 @@ async def upload_document(
     session.add(doc)
     await session.flush()  # Assign doc.id
 
-    # Upload to S3
-    storage = get_storage_service()
-    object_key = storage.build_object_key(application_id, doc.id, filename)
-    await storage.upload_file(file_data, object_key, content_type)
-
-    # Update document with storage path and advance status
-    doc.file_path = object_key
+    if settings.DOCUMENT_STORAGE_IN_DATABASE:
+        object_key = StorageService.build_object_key(application_id, doc.id, filename)
+        session.add(DocumentFile(document_id=doc.id, data=file_data))
+        doc.file_path = f"{DATABASE_KEY_PREFIX}{object_key}"
+    else:
+        storage = get_storage_service()
+        object_key = storage.build_object_key(application_id, doc.id, filename)
+        await storage.upload_file(file_data, object_key, content_type)
+        doc.file_path = object_key
     doc.status = DocumentStatus.PROCESSING
 
     await write_audit_event(

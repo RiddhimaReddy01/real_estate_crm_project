@@ -43,7 +43,7 @@ services:
     labels:
       com.quickstart.package: api
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       mortgage-ai-db:
         condition: service_healthy
@@ -56,8 +56,14 @@ services:
       COMPLIANCE_DATABASE_URL: postgresql+asyncpg://compliance_app:compliance_pass@mortgage-ai-db:5432/mortgage-ai #notsecret
       AUTH_DISABLED: "${AUTH_DISABLED:-true}"
       KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ISSUER: "${KEYCLOAK_EXTERNAL:-}"
       KEYCLOAK_REALM: mortgage-ai
       KEYCLOAK_CLIENT_ID: mortgage-ai-ui
+      STAFF_DIRECTORY_ADMIN_USERNAME: "${STAFF_DIRECTORY_ADMIN_USERNAME:-${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}}"
+      STAFF_DIRECTORY_ADMIN_PASSWORD: "${STAFF_DIRECTORY_ADMIN_PASSWORD:-${KC_BOOTSTRAP_ADMIN_PASSWORD:-admin}}"
+      DEMO_SIGNUP_ENABLED: "${DEMO_SIGNUP_ENABLED:-false}"
+      DEMO_SIGNUP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}"
+      DEMO_SIGNUP_ADMIN_PASSWORD: "${KC_BOOTSTRAP_ADMIN_PASSWORD:-admin}"
       JWKS_CACHE_TTL: "${JWKS_CACHE_TTL:-300}"
       SQLADMIN_USER: "${SQLADMIN_USER:-admin}"
       SQLADMIN_PASSWORD: "${SQLADMIN_PASSWORD:-admin}"
@@ -72,6 +78,7 @@ services:
       SAFETY_ENDPOINT: "${SAFETY_ENDPOINT:-}"
       SAFETY_API_KEY: "${SAFETY_API_KEY:-}"
       S3_ENDPOINT: http://s4:7480
+      DOCUMENT_STORAGE_IN_DATABASE: "${DOCUMENT_STORAGE_IN_DATABASE:-false}"
       S3_ACCESS_KEY: "${S3_ACCESS_KEY:-s4admin}"
       S3_SECRET_KEY: "${S3_SECRET_KEY:-s4secret}"
       S3_BUCKET: "${S3_BUCKET:-documents}"
@@ -81,6 +88,8 @@ services:
       MLFLOW_EXPERIMENT_NAME: "${MLFLOW_EXPERIMENT_NAME:-mortgage-ai}"
       MCP_RISK_SERVER_URL: http://mcp-risk-server:8081/mcp
       PREDICTIVE_MODEL_MCP_URL: "${PREDICTIVE_MODEL_MCP_URL:-}"
+      MIND_API_KEY: "${MIND_API_KEY:-}"
+      MIND_MCP_URL: "${MIND_MCP_URL:-https://m-i-n-d.ai/mcp}"
       COMPANY_NAME: "${COMPANY_NAME:-Acme FinTech Company}"
       AGENT_NAME: "${AGENT_NAME:-}"
     volumes:
@@ -99,7 +108,7 @@ services:
     labels:
       com.quickstart.package: ui
     ports:
-      - "3000:8080"
+      - "127.0.0.1:3000:8080"
     environment:
       API_UPSTREAM: mortgage-ai-api:8000
       KEYCLOAK_EXTERNAL: ${KEYCLOAK_EXTERNAL:-}
@@ -141,8 +150,8 @@ services:
       com.quickstart.package: auth
     command: start-dev --import-realm
     environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_BOOTSTRAP_ADMIN_PASSWORD:-admin}"
       KC_HEALTH_ENABLED: "true"
     ports:
       - "8080:8080"

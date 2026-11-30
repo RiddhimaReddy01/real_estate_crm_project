@@ -89,9 +89,7 @@ async def _clear_demo_data(session: AsyncSession, compliance_session: AsyncSessi
                     ApplicationFinancials.application_id.in_(app_ids)
                 )
             )
-            # Truncate ALL audit events + violations to start clean hash chain.
-            # TRUNCATE bypasses row triggers (no need to disable them).
-            await session.execute(text("TRUNCATE TABLE audit_violations, audit_events CASCADE"))
+            # Preserve the append-only audit chain, including non-seed loan handoffs.
             # Delete HMDA demographics via compliance module (isolation boundary)
             await clear_hmda_demographics(compliance_session, app_ids)
             # Delete junction rows
@@ -103,8 +101,6 @@ async def _clear_demo_data(session: AsyncSession, compliance_session: AsyncSessi
 
         # Delete borrowers
         await session.execute(delete(Borrower).where(Borrower.id.in_(borrower_ids)))
-
-    # audit_events already truncated above; no per-type delete needed
 
     # Clear KB content
     await clear_kb_content(session)
@@ -348,6 +344,7 @@ async def _seed_recent_audit_events(
     ]
 
     for evt in events:
+        evt["event_data"]["synthetic"] = True
         await write_audit_event(session, **evt)
 
 
@@ -365,24 +362,14 @@ async def seed_demo_data(
 
     Returns:
         Summary dict with counts of seeded records.
-
-    Raises:
-        RuntimeError: If already seeded and force=False.
     """
     manifest = await _check_manifest(session)
-    current_hash = compute_config_hash()
     if manifest and not force:
-        if manifest.config_hash == current_hash:
-            return {
-                "status": "already_seeded",
-                "seeded_at": manifest.seeded_at.isoformat(),
-                "config_hash": manifest.config_hash,
-            }
-        # Config changed -- force re-seed
-        logger.info(
-            "Config hash changed (%s -> %s), re-seeding", manifest.config_hash, current_hash
-        )
-        force = True
+        return {
+            "status": "already_seeded",
+            "seeded_at": manifest.seeded_at.isoformat(),
+            "config_hash": manifest.config_hash,
+        }
 
     if manifest and force:
         await _clear_demo_data(session, compliance_session)

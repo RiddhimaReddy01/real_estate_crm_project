@@ -16,6 +16,7 @@ export const ConditionSchema = z.object({
     iteration_count: z.number().optional().default(0),
     waiver_rationale: z.string().nullable().optional(),
     created_at: z.string().nullable().optional(),
+    document_ids: z.array(z.number()).optional().default([]),
 });
 
 export type Condition = z.infer<typeof ConditionSchema>;

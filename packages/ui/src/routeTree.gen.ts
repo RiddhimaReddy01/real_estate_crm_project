@@ -19,6 +19,8 @@ import { Route as AuthenticatedBorrowerIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedUnderwriterApplicationIdRouteImport } from './routes/_authenticated/underwriter/$applicationId'
 import { Route as AuthenticatedLoanOfficerApplicationIdRouteImport } from './routes/_authenticated/loan-officer/$applicationId'
 import { Route as AuthenticatedCeoAuditRouteImport } from './routes/_authenticated/ceo/audit'
+import { Route as AuthenticatedCeoLoansIndexRouteImport } from './routes/_authenticated/ceo/loans/index'
+import { Route as AuthenticatedCeoLoansApplicationIdRouteImport } from './routes/_authenticated/ceo/loans/$applicationId'
 
 const SignInRoute = SignInRouteImport.update({
   id: '/sign-in',
@@ -74,6 +76,18 @@ const AuthenticatedCeoAuditRoute = AuthenticatedCeoAuditRouteImport.update({
   path: '/ceo/audit',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const AuthenticatedCeoLoansIndexRoute =
+  AuthenticatedCeoLoansIndexRouteImport.update({
+    id: '/ceo/loans/',
+    path: '/ceo/loans/',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
+const AuthenticatedCeoLoansApplicationIdRoute =
+  AuthenticatedCeoLoansApplicationIdRouteImport.update({
+    id: '/ceo/loans/$applicationId',
+    path: '/ceo/loans/$applicationId',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -85,6 +99,8 @@ export interface FileRoutesByFullPath {
   '/ceo/': typeof AuthenticatedCeoIndexRoute
   '/loan-officer/': typeof AuthenticatedLoanOfficerIndexRoute
   '/underwriter/': typeof AuthenticatedUnderwriterIndexRoute
+  '/ceo/loans/$applicationId': typeof AuthenticatedCeoLoansApplicationIdRoute
+  '/ceo/loans/': typeof AuthenticatedCeoLoansIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -96,6 +112,8 @@ export interface FileRoutesByTo {
   '/ceo': typeof AuthenticatedCeoIndexRoute
   '/loan-officer': typeof AuthenticatedLoanOfficerIndexRoute
   '/underwriter': typeof AuthenticatedUnderwriterIndexRoute
+  '/ceo/loans/$applicationId': typeof AuthenticatedCeoLoansApplicationIdRoute
+  '/ceo/loans': typeof AuthenticatedCeoLoansIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -109,6 +127,8 @@ export interface FileRoutesById {
   '/_authenticated/ceo/': typeof AuthenticatedCeoIndexRoute
   '/_authenticated/loan-officer/': typeof AuthenticatedLoanOfficerIndexRoute
   '/_authenticated/underwriter/': typeof AuthenticatedUnderwriterIndexRoute
+  '/_authenticated/ceo/loans/$applicationId': typeof AuthenticatedCeoLoansApplicationIdRoute
+  '/_authenticated/ceo/loans/': typeof AuthenticatedCeoLoansIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -122,6 +142,8 @@ export interface FileRouteTypes {
     | '/ceo/'
     | '/loan-officer/'
     | '/underwriter/'
+    | '/ceo/loans/$applicationId'
+    | '/ceo/loans/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -133,6 +155,8 @@ export interface FileRouteTypes {
     | '/ceo'
     | '/loan-officer'
     | '/underwriter'
+    | '/ceo/loans/$applicationId'
+    | '/ceo/loans'
   id:
     | '__root__'
     | '/'
@@ -145,6 +169,8 @@ export interface FileRouteTypes {
     | '/_authenticated/ceo/'
     | '/_authenticated/loan-officer/'
     | '/_authenticated/underwriter/'
+    | '/_authenticated/ceo/loans/$applicationId'
+    | '/_authenticated/ceo/loans/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -225,6 +251,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedCeoAuditRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/ceo/loans/': {
+      id: '/_authenticated/ceo/loans/'
+      path: '/ceo/loans'
+      fullPath: '/ceo/loans/'
+      preLoaderRoute: typeof AuthenticatedCeoLoansIndexRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/ceo/loans/$applicationId': {
+      id: '/_authenticated/ceo/loans/$applicationId'
+      path: '/ceo/loans/$applicationId'
+      fullPath: '/ceo/loans/$applicationId'
+      preLoaderRoute: typeof AuthenticatedCeoLoansApplicationIdRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
   }
 }
 
@@ -236,6 +276,8 @@ interface AuthenticatedRouteChildren {
   AuthenticatedCeoIndexRoute: typeof AuthenticatedCeoIndexRoute
   AuthenticatedLoanOfficerIndexRoute: typeof AuthenticatedLoanOfficerIndexRoute
   AuthenticatedUnderwriterIndexRoute: typeof AuthenticatedUnderwriterIndexRoute
+  AuthenticatedCeoLoansApplicationIdRoute: typeof AuthenticatedCeoLoansApplicationIdRoute
+  AuthenticatedCeoLoansIndexRoute: typeof AuthenticatedCeoLoansIndexRoute
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
@@ -248,6 +290,9 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedCeoIndexRoute: AuthenticatedCeoIndexRoute,
   AuthenticatedLoanOfficerIndexRoute: AuthenticatedLoanOfficerIndexRoute,
   AuthenticatedUnderwriterIndexRoute: AuthenticatedUnderwriterIndexRoute,
+  AuthenticatedCeoLoansApplicationIdRoute:
+    AuthenticatedCeoLoansApplicationIdRoute,
+  AuthenticatedCeoLoansIndexRoute: AuthenticatedCeoLoansIndexRoute,
 }
 
 const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(

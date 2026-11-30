@@ -166,3 +166,105 @@ def test_borrower_ws_endpoint_rejects_invalid_json(client):
         resp = ws.receive_json()
         assert resp["type"] == "error"
         assert "Invalid JSON" in resp["content"]
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        (
+            "What fields and documents are still missing for my application? "
+            "What exact step should I take next?",
+            True,
+        ),
+        (
+            "Recall the prior handoff from Mind and tell me who received it. "
+            "Also tell me the exact current application stage from the loan record.",
+            True,
+        ),
+        ("Can you update my application income and tell me the current stage?", False),
+        ("How is mortgage interest calculated?", False),
+    ],
+)
+def test_application_workflow_question_targets_read_only_requests(question, expected):
+    from src.routes._chat_handler import _is_application_workflow_question
+
+    assert _is_application_workflow_question(question) is expected
+
+
+def test_ready_application_answer_from_saved_intake():
+    from db.enums import DocumentType
+
+    from src.routes._chat_handler import _format_borrower_workflow_answer
+    from src.schemas.borrower_workflow import BorrowerIntakeFields, BorrowerIntakeResponse
+    from src.schemas.completeness import CompletenessResponse, DocumentRequirement
+
+    intake = BorrowerIntakeResponse(
+        application_id=998,
+        editable=True,
+        borrower_name="Demo Borrower",
+        borrower_email="demo@example.com",
+        fields=BorrowerIntakeFields(),
+        missing_fields=[],
+    )
+    checklist = CompletenessResponse(
+        application_id=998,
+        is_complete=True,
+        requirements=[
+            DocumentRequirement(doc_type=DocumentType.W2, label="W-2 Form", is_provided=True),
+        ],
+        provided_count=1,
+        required_count=1,
+    )
+
+    reply = _format_borrower_workflow_answer(998, "inquiry", intake, checklist, False, False, None)
+
+    assert "Inquiry stage" in reply
+    assert "No required intake fields are missing." in reply
+    assert "All required documents are marked provided." in reply
+    assert "select a loan officer and click Submit for review" in reply
+
+
+@pytest.mark.asyncio
+async def test_grounded_reply_reports_current_stage_and_mind_without_model(monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    from src.agents import base
+    from src.routes._chat_handler import _format_borrower_workflow_answer
+    from src.schemas.borrower_workflow import BorrowerIntakeFields, BorrowerIntakeResponse
+
+    intake = BorrowerIntakeResponse(
+        application_id=998,
+        editable=False,
+        borrower_name="Demo Borrower",
+        borrower_email="demo@example.com",
+        fields=BorrowerIntakeFields(),
+        missing_fields=[],
+        assigned_officer_name="Current Officer",
+    )
+    receipt = "Mind recalled that application #998 was originally submitted to Original Officer for review."
+    reply = _format_borrower_workflow_answer(998, "application", intake, None, True, True, receipt)
+    assert "Application stage" in reply
+    assert receipt in reply
+    assert "currently assigned loan officer is Current Officer" in reply
+    assert "Inquiry" not in reply
+
+    monkeypatch.setattr(base, "get_safety_checker", lambda: None)
+    llm = AsyncMock()
+    graph = base.build_agent_graph_compiled(system_prompt="", tools=[], llm=llm)
+    messages = [
+        event["data"]["output"]["messages"][-1].content
+        async for event in graph.astream_events(
+            {
+                "messages": [HumanMessage(content="Recall the prior handoff from Mind.")],
+                "user_role": "borrower",
+                "application_answer": reply,
+            },
+            version="v2",
+        )
+        if event["event"] == "on_chain_end"
+        and event["metadata"].get("langgraph_node") == "agent"
+        and isinstance(event["data"].get("output"), dict)
+        and event["data"]["output"].get("messages")
+    ]
+    assert reply in messages
+    llm.bind_tools.assert_not_called()

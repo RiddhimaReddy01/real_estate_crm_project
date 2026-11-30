@@ -10,6 +10,7 @@ export const AuditEventItemSchema = z.object({
     user_role: z.string().nullable().optional(),
     application_id: z.number().nullable().optional(),
     decision_id: z.number().nullable().optional(),
+    is_workflow: z.boolean().optional(),
     event_data: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
@@ -17,6 +18,8 @@ export type AuditEventItem = z.infer<typeof AuditEventItemSchema>;
 
 export const AuditSearchResponseSchema = z.object({
     count: z.number(),
+    has_more: z.boolean().optional(),
+    event_types: z.array(z.string()).optional(),
     events: z.array(AuditEventItemSchema),
 });
 

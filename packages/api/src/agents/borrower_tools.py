@@ -15,6 +15,7 @@ Design note -- session-per-tool-call:
     self-contained and avoids cross-tool state leakage.
 """
 
+import asyncio
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
@@ -34,6 +35,7 @@ from ..services.condition import (
 from ..services.disclosure import DISCLOSURE_BY_ID, get_disclosure_status
 from ..services.document import list_documents
 from ..services.intake import (
+    SUBMISSION_REQUIRED_FIELDS,
     get_application_progress,
     update_application_fields,
 )
@@ -42,6 +44,7 @@ from ..services.intake import (
 )
 from ..services.rate_lock import get_rate_lock_status
 from ..services.status import get_application_status
+from .mind_integration import remember as _mind_remember
 from .shared import format_enum_label, user_context_from_state
 
 # REQ-CC-17 disclaimer appended to all regulatory deadline responses
@@ -629,7 +632,7 @@ async def update_application_data(
         fields: JSON string of field_name:value pairs, e.g.
             '{"gross_monthly_income": "6250", "employment_status": "w2"}'
 
-    Valid field names: first_name, last_name, email, ssn, date_of_birth,
+    Valid field names: first_name, last_name, email, date_of_birth,
         employment_status, loan_type, property_address, loan_amount,
         property_value, gross_monthly_income, monthly_debts, total_assets,
         credit_score
@@ -645,6 +648,8 @@ async def update_application_data(
 
     if not isinstance(parsed, dict) or not parsed:
         return "Fields must be a non-empty JSON object of {field_name: value} pairs."
+    if "ssn" in parsed:
+        return "Social Security numbers cannot be collected in chat. Do not send one here."
 
     async with SessionLocal() as session:
         result = await update_application_fields(session, user, application_id, parsed)
@@ -667,6 +672,14 @@ async def update_application_data(
         )
         await session.commit()
 
+    if result["updated"]:
+        asyncio.create_task(
+            _mind_remember(
+                f"Application #{application_id} data collected: {', '.join(result['updated'])}",
+                tags=["borrower", "application", str(application_id)],
+            )
+        )
+
     # Format response
     parts = []
     if result["updated"]:
@@ -677,10 +690,13 @@ async def update_application_data(
                 parts.append(msg)
             else:
                 parts.append(f"Could not save {fname}: {msg}.")
-    if result["remaining"]:
-        parts.append(f"Still needed: {', '.join(result['remaining'])}.")
+    remaining = [
+        label for field, label in SUBMISSION_REQUIRED_FIELDS.items() if field in result["remaining"]
+    ]
+    if remaining:
+        parts.append(f"Still needed for submission: {', '.join(remaining)}.")
     else:
-        parts.append("All required fields are complete!")
+        parts.append("All required intake fields are complete.")
 
     return " ".join(parts)
 
@@ -712,26 +728,29 @@ async def get_application_summary(
         )
         await session.commit()
 
-    pct = round(progress["completed"] / progress["total"] * 100) if progress["total"] else 0
+    remaining = [
+        label
+        for field, label in SUBMISSION_REQUIRED_FIELDS.items()
+        if field in progress["remaining"]
+    ]
+    total_required = len(SUBMISSION_REQUIRED_FIELDS)
     stage = format_enum_label(progress["stage"])
-
     lines = [
         f"Application #{progress['application_id']} (Stage: {stage})",
-        f"Progress: {progress['completed']}/{progress['total']} fields ({pct}%)",
+        f"Intake progress: {total_required - len(remaining)}/{total_required} required fields",
         "",
     ]
 
     for section_name, fields in progress["sections"].items():
         lines.append(f"{section_name}:")
         for label, value in fields.items():
-            display = value if value is not None else "(not provided)"
-            lines.append(f"  {label}: {display}")
-        lines.append("")
+            if label != "SSN" and value is not None:
+                lines.append(f"  {label}: {value}")
 
-    if progress["remaining"]:
-        lines.append(f"Still needed: {', '.join(progress['remaining'])}")
+    if remaining:
+        lines.append(f"Still needed for submission: {', '.join(remaining)}")
     else:
-        lines.append("All required fields are complete!")
+        lines.append("All required intake fields are complete.")
 
     return "\n".join(lines)
 

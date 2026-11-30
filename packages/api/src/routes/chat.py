@@ -16,12 +16,24 @@ import uuid
 from fastapi import APIRouter, WebSocket
 
 from ..agents.registry import get_agent
+from ..middleware.auth import CurrentUser
 from ..services.conversation import get_conversation_service
-from ._chat_handler import run_agent_stream
+from ._chat_handler import issue_ws_ticket, run_agent_stream
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+@router.post("/ws-ticket", include_in_schema=False)
+async def create_ws_ticket(user: CurrentUser) -> dict:
+    """Exchange a JWT for a 30-second one-time WebSocket ticket.
+
+    Prevents the JWT from appearing in WebSocket URLs (and therefore
+    in web-server access logs). The frontend fetches this ticket via
+    authenticated REST, then passes ``?ticket=<id>`` instead of ``?token=<jwt>``.
+    """
+    return {"ticket": issue_ws_ticket(user)}
 
 
 @router.websocket("/chat")

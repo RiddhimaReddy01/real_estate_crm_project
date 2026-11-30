@@ -12,6 +12,7 @@
     "build:storybook": "storybook build",
     "build": "concurrently \"npm run build:vite\" \"npm run build:storybook\"",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives",
+    "eslint": "eslint",
     "preview": "vite preview",
     "type-check": "tsc --noEmit",
     "test": "vitest run",

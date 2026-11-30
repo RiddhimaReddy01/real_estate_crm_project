@@ -15,6 +15,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -88,6 +89,7 @@ class Application(Base):
     loan_amount = Column(Numeric(12, 2), nullable=True)
     property_value = Column(Numeric(12, 2), nullable=True)
     assigned_to = Column(String(255), nullable=True, index=True)
+    assigned_underwriter = Column(String(255), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     le_delivery_date = Column(DateTime(timezone=True), nullable=True)
@@ -315,6 +317,17 @@ class Document(Base):
 
     def __repr__(self):
         return f"<Document(id={self.id}, type='{self.doc_type}')>"
+
+
+class DocumentFile(Base):
+    """Document bytes stored with their owning application document."""
+
+    __tablename__ = "document_files"
+
+    document_id = Column(
+        Integer, ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True,
+    )
+    data = Column(LargeBinary, nullable=False)
 
 
 class DocumentExtraction(Base):

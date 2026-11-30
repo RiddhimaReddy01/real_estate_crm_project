@@ -11,12 +11,16 @@ import {
     ChevronUp,
     Star,
 } from 'lucide-react';
+import { RecentExecutiveLoans } from '@/components/executive-loans';
+import { executiveStageLabel } from '@/components/executive-loans-utils';
+import { ApplicationStageSchema } from '@/schemas/enums';
 import { usePipelineSummary, useDenialTrends, useLOPerformance } from '@/hooks/use-analytics';
 import { useAuditEvents } from '@/hooks/use-audit';
 import type { PipelineSummary } from '@/schemas/analytics';
 import type { DenialTrends } from '@/schemas/analytics';
 import type { LOPerformanceSummary } from '@/schemas/analytics';
-import type { AuditSearchResponse, AuditEventItem } from '@/schemas/audit';
+import type { AuditSearchResponse } from '@/schemas/audit';
+import { auditActorName, auditEventLabel, eventDescription, formatAuditTimestamp } from '@/lib/audit-events';
 import { cn } from '@/lib/utils';
 import { staffName } from '@/lib/staff-names';
 import { COMPANY_NAME } from '@/lib/company';
@@ -66,35 +70,31 @@ function initials(name: string): string {
 function PipelineOverviewCard({ data }: { data: PipelineSummary }) {
     const maxCount = Math.max(...data.by_stage.map((s) => s.count), 1);
 
-    const STAGE_LABELS: Record<string, string> = {
-        prospect: 'Prospect',
-        pre_qualification: 'Pre-Qualification',
-        application: 'Application',
-        underwriting: 'Underwriting',
-        conditional_approval: 'Conditional Approval',
-        clear_to_close: 'Clear to Close',
-        closed: 'Closed',
-        denied: 'Denied',
-    };
-
     return (
         <CardShell>
             <CardHeader icon={Activity} title="Pipeline Overview" />
             <div className="space-y-3">
-                {data.by_stage.map((stage) => (
-                    <div key={stage.stage}>
-                        <div className="mb-1 flex items-center justify-between text-sm">
-                            <span className="text-muted-foreground">{STAGE_LABELS[stage.stage] ?? stage.stage}</span>
-                            <span className="font-medium text-foreground">{stage.count}</span>
+                {data.by_stage.map((stage) => {
+                    const parsed = ApplicationStageSchema.safeParse(stage.stage);
+                    return (
+                        <div key={stage.stage}>
+                            <div className="mb-1 flex items-center justify-between text-sm">
+                                {parsed.success ? (
+                                    <Link to="/ceo/loans" search={{ stage: parsed.data }} className="text-muted-foreground underline-offset-2 hover:underline">
+                                        {executiveStageLabel(parsed.data)}
+                                    </Link>
+                                ) : <span className="text-muted-foreground">{stage.stage}</span>}
+                                <span className="font-medium text-foreground">{stage.count}</span>
+                            </div>
+                            <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800">
+                                <div
+                                    className="h-2.5 rounded-full bg-[#1e3a5f]"
+                                    style={{ width: `${(stage.count / maxCount) * 100}%` }}
+                                />
+                            </div>
                         </div>
-                        <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800">
-                            <div
-                                className="h-2.5 rounded-full bg-[#1e3a5f]"
-                                style={{ width: `${(stage.count / maxCount) * 100}%` }}
-                            />
-                        </div>
-                    </div>
-                ))}
+                    );
+                })}
             </div>
             <div className="mt-6 grid grid-cols-3 gap-4 border-t border-border pt-4">
                 <div>
@@ -109,9 +109,13 @@ function PipelineOverviewCard({ data }: { data: PipelineSummary }) {
                 </div>
                 <div>
                     <p className="text-xs text-muted-foreground">Active Applications</p>
-                    <p className="text-lg font-bold text-foreground">{data.total_applications}</p>
+                    <p className="text-lg font-bold text-foreground">{data.active_applications}</p>
                 </div>
             </div>
+            <p className="mt-3 text-xs text-muted-foreground">
+                Pull-through uses applications opened in the last {data.time_range_days} days.
+                Average days to close uses recorded closings in that period.
+            </p>
         </CardShell>
     );
 }
@@ -166,6 +170,10 @@ function DenialAnalysisCard({ data }: { data: DenialTrends }) {
                 </span>
             </div>
 
+            <p className="mb-4 text-xs text-muted-foreground">
+                {data.total_denials} denials across {data.total_decisions} decisions in the last {data.time_range_days} days.
+            </p>
+
             {/* Bar chart (pure CSS) */}
             {data.trend.length > 0 && (
                 <div className="mb-4">
@@ -175,7 +183,7 @@ function DenialAnalysisCard({ data }: { data: DenialTrends }) {
                                 <div
                                     className="w-full rounded-t bg-[#1e3a5f] transition-colors hover:bg-[#152e42]"
                                     style={{ height: `${(point.denial_rate / maxRate) * 100}%`, minHeight: 4 }}
-                                    title={`${point.period}: ${point.denial_rate.toFixed(1)}%`}
+                                    title={`${point.period}: ${point.denial_count} denials across ${point.total_decided} decisions (${point.denial_rate.toFixed(1)}%)`}
                                 />
                             </div>
                         ))}
@@ -350,37 +358,13 @@ const EVENT_TYPE_BADGE: Record<string, string> = {
     application_updated: 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400',
     stage_transition: 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400',
     document_uploaded: 'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400',
+    decision: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
     decision_made: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
     compliance_check: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
     risk_assessment: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
     condition_added: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
     condition_cleared: 'bg-lime-100 text-lime-700 dark:bg-lime-900/30 dark:text-lime-400',
 };
-
-function eventDescription(event: AuditEventItem): string {
-    const data = event.event_data;
-    if (!data) return event.event_type.replace(/_/g, ' ');
-
-    if (typeof data.description === 'string') return data.description;
-    if (typeof data.message === 'string') return data.message;
-    if (typeof data.detail === 'string') return data.detail;
-
-    // Build a description from known fields
-    if (event.event_type === 'stage_transition' && data.from_stage && data.to_stage) {
-        return `${String(data.from_stage)} -> ${String(data.to_stage)}`;
-    }
-    if (event.event_type === 'decision_made' && data.decision) {
-        return `Decision: ${String(data.decision)}`;
-    }
-
-    return event.event_type.replace(/_/g, ' ');
-}
-
-function formatTimestamp(ts: string): string {
-    const d = new Date(ts);
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
-        ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-}
 
 function AuditEventsCard({ data }: { data: AuditSearchResponse }) {
     const [isExpanded, setIsExpanded] = useState(true);
@@ -391,6 +375,8 @@ function AuditEventsCard({ data }: { data: AuditSearchResponse }) {
                 <CardHeader icon={Shield} title="Recent Audit Events" />
                 <button
                     onClick={() => setIsExpanded((v) => !v)}
+                    aria-expanded={isExpanded}
+                    aria-label={isExpanded ? 'Collapse recent audit events' : 'Expand recent audit events'}
                     className="rounded-md p-1 text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-slate-800"
                 >
                     {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -404,6 +390,7 @@ function AuditEventsCard({ data }: { data: AuditSearchResponse }) {
                                 <tr className="border-b border-border bg-slate-50 dark:bg-slate-800/50">
                                     <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Timestamp</th>
                                     <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Event Type</th>
+                                    <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Application</th>
                                     <th className="px-6 py-3 text-left font-semibold text-muted-foreground">User</th>
                                     <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Description</th>
                                 </tr>
@@ -411,7 +398,7 @@ function AuditEventsCard({ data }: { data: AuditSearchResponse }) {
                             <tbody>
                                 {data.events.length === 0 ? (
                                     <tr>
-                                        <td colSpan={4} className="px-6 py-8 text-center text-muted-foreground">
+                                        <td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">
                                             No audit events found.
                                         </td>
                                     </tr>
@@ -422,15 +409,26 @@ function AuditEventsCard({ data }: { data: AuditSearchResponse }) {
                                         return (
                                             <tr key={event.id} className="border-b border-border">
                                                 <td className="whitespace-nowrap px-6 py-3 text-muted-foreground">
-                                                    {formatTimestamp(event.timestamp)}
+                                                    {formatAuditTimestamp(event.timestamp)}
                                                 </td>
                                                 <td className="px-6 py-3">
                                                     <span className={cn('inline-flex items-center rounded px-2 py-0.5 text-xs font-medium', badgeClass)}>
-                                                        {event.event_type.replace(/_/g, ' ')}
+                                                        {auditEventLabel(event.event_type)}
                                                     </span>
+                                                    {event.event_data?.synthetic === true && (
+                                                        <span className="ml-2 text-xs text-muted-foreground">Demo</span>
+                                                    )}
                                                 </td>
                                                 <td className="px-6 py-3 text-muted-foreground">
-                                                    {event.user_role ?? event.user_id ?? '--'}
+                                                    {event.application_id == null ? '--' : (
+                                                        <a href={`/ceo/loans/${event.application_id}`} className="underline underline-offset-2">
+                                                            #{event.application_id}
+                                                        </a>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-3 text-muted-foreground" title={event.user_id ?? undefined}>
+                                                    <div>{auditActorName(event)}</div>
+                                                    {event.user_role && <div className="text-xs">{auditEventLabel(event.user_role)}</div>}
                                                 </td>
                                                 <td className="max-w-[300px] truncate px-6 py-3 text-foreground" title={eventDescription(event)}>
                                                     {eventDescription(event)}
@@ -465,6 +463,7 @@ function AuditEventsSkeleton() {
                         <tr className="border-b border-border bg-slate-50 dark:bg-slate-800/50">
                             <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Timestamp</th>
                             <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Event Type</th>
+                            <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Application</th>
                             <th className="px-6 py-3 text-left font-semibold text-muted-foreground">User</th>
                             <th className="px-6 py-3 text-left font-semibold text-muted-foreground">Description</th>
                         </tr>
@@ -475,6 +474,7 @@ function AuditEventsSkeleton() {
                                 <td className="px-6 py-3"><Skeleton className="h-4 w-28" /></td>
                                 <td className="px-6 py-3"><Skeleton className="h-5 w-24 rounded" /></td>
                                 <td className="px-6 py-3"><Skeleton className="h-4 w-16" /></td>
+                                <td className="px-6 py-3"><Skeleton className="h-4 w-20" /></td>
                                 <td className="px-6 py-3"><Skeleton className="h-4 w-48" /></td>
                             </tr>
                         ))}
@@ -504,9 +504,17 @@ function CeoDashboard() {
 
             {/* 2-col grid */}
             <div className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-                {pipeline.isLoading ? <PipelineOverviewSkeleton /> : pipeline.data ? <PipelineOverviewCard data={pipeline.data} /> : null}
+                {pipeline.isLoading ? <PipelineOverviewSkeleton /> : pipeline.data ? <PipelineOverviewCard data={pipeline.data} /> : (
+                    <CardShell>
+                        <CardHeader icon={Activity} title="Pipeline Overview" />
+                        <p role="alert" className="text-sm text-muted-foreground">Could not load the pipeline summary.</p>
+                        <button type="button" className="mt-2 text-sm underline" onClick={() => void pipeline.refetch()}>Retry</button>
+                    </CardShell>
+                )}
                 {denials.isLoading ? <DenialAnalysisSkeleton /> : denials.data ? <DenialAnalysisCard data={denials.data} /> : null}
             </div>
+
+            <RecentExecutiveLoans />
 
             {/* LO Performance - full width */}
             <div className="mb-6">
@@ -514,7 +522,15 @@ function CeoDashboard() {
             </div>
 
             {/* Audit events - full width */}
-            {auditEvents.isLoading ? <AuditEventsSkeleton /> : auditEvents.data ? <AuditEventsCard data={auditEvents.data} /> : null}
+            {auditEvents.isLoading ? <AuditEventsSkeleton /> : auditEvents.isError ? (
+                <CardShell>
+                    <CardHeader icon={Shield} title="Recent Audit Events" />
+                    <p role="alert" className="text-sm text-muted-foreground">Could not load audit events.</p>
+                    <button type="button" className="mt-2 text-sm underline" onClick={() => void auditEvents.refetch()}>
+                        Retry
+                    </button>
+                </CardShell>
+            ) : auditEvents.data && <AuditEventsCard data={auditEvents.data} />}
 
         </div>
     );

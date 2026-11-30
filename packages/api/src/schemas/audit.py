@@ -18,6 +18,7 @@ class AuditEventItem(BaseModel):
     user_role: str | None = None
     application_id: int | None = None
     decision_id: int | None = None
+    is_workflow: bool = False
     event_data: dict[str, Any] | None = None
 
     @field_validator("event_data", mode="before")
@@ -59,6 +60,8 @@ class AuditSearchResponse(BaseModel):
     """Response for audit trail search queries."""
 
     count: int
+    has_more: bool = False
+    event_types: list[str] = Field(default_factory=list)
     events: list[AuditEventItem]
 
 

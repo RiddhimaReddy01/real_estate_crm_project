@@ -88,6 +88,7 @@ class TestPipelineSummary:
         result = await get_pipeline_summary(mock_session, days=90)
 
         assert result.total_applications == 10
+        assert result.active_applications == 8
         assert len(result.by_stage) == 3
         assert result.by_stage[0].stage == "inquiry"
         assert result.by_stage[0].count == 5

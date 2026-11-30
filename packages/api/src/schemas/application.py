@@ -62,6 +62,18 @@ class BorrowerSummary(BaseModel):
     is_primary: bool = False
 
 
+class LoanOversight(BaseModel):
+    """Processing indicators for an executive loan record."""
+
+    assigned_underwriter: str | None
+    stage_entered_at: datetime | None
+    days_in_stage: int | None
+    last_milestone: str | None
+    last_milestone_at: datetime | None
+    open_conditions: int
+    overdue_conditions: int
+
+
 class ApplicationResponse(BaseModel):
     """Single application response."""
 
@@ -79,6 +91,7 @@ class ApplicationResponse(BaseModel):
     borrowers: list[BorrowerSummary] = []
     urgency: UrgencyIndicator | None = None
     prequalification: PrequalificationSummary | None = None
+    oversight: LoanOversight | None = None
 
 
 class ApplicationListResponse(BaseModel):

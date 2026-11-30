@@ -100,10 +100,7 @@ export function AffordabilityForm() {
         <section id="calculator" className="w-full py-16 lg:py-24">
             <div className="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
                 {/* Section header */}
-                <div className="mb-12 flex flex-col items-center gap-3 text-center">
-                    <span className="text-xs font-semibold uppercase tracking-widest text-[#cc0000]">
-                        Affordability Calculator
-                    </span>
+                <div className="mb-12 flex flex-col items-start gap-3">
                     <h2 className="font-display text-3xl font-bold text-foreground sm:text-4xl">
                         How much home can you afford?
                     </h2>
@@ -199,21 +196,21 @@ export function AffordabilityForm() {
                                     </div>
                                 ) : (
                                     <>
-                                        {/* Budget result */}
-                                        <div className="rounded-xl border border-border bg-white p-5 dark:bg-card">
-                                            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                        {/* Budget result — primary, navy background */}
+                                        <div className="rounded-xl bg-[#1e3a5f] p-5">
+                                            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-blue-200/70">
                                                 Estimated Home Budget
                                             </p>
                                             {isPending ? (
-                                                <p className="font-display text-3xl font-bold text-muted-foreground animate-pulse">
+                                                <p className="font-display text-3xl font-bold text-white/50 animate-pulse">
                                                     Calculating...
                                                 </p>
                                             ) : hasResults ? (
-                                                <p className="font-display text-3xl font-bold text-[#1e3a5f] dark:text-blue-300">
+                                                <p className="font-display text-3xl font-bold text-white">
                                                     {formatCurrency(results.estimated_purchase_price)}
                                                 </p>
                                             ) : (
-                                                <p className="font-display text-3xl font-bold text-muted-foreground">
+                                                <p className="font-display text-3xl font-bold text-white/40">
                                                     --
                                                 </p>
                                             )}

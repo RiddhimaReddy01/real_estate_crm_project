@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..middleware.auth import CurrentUser, require_roles
 from ..schemas.compliance_result import ComplianceResultResponse
 from ..schemas.risk_assessment import RiskAssessmentResponse
+from ..services.application import get_application
 from ..services.compliance_result import get_latest_compliance_result
 from ..services.risk_assessment import get_latest_risk_assessment
 
@@ -36,6 +37,8 @@ async def get_risk_assessment(
 
     Returns 404 if no risk assessment has been run yet.
     """
+    if await get_application(session, user, application_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Application not found")
     record = await get_latest_risk_assessment(session, application_id)
     if record is None:
         raise HTTPException(
@@ -59,6 +62,8 @@ async def get_compliance_result(
 
     Returns 404 if no compliance check has been run yet.
     """
+    if await get_application(session, user, application_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Application not found")
     record = await get_latest_compliance_result(session, application_id)
     if record is None:
         raise HTTPException(

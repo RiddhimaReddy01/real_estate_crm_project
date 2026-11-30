@@ -8,6 +8,7 @@ export const ProductInfoSchema = z.object({
     description: z.string(),
     min_down_payment_pct: z.number(),
     typical_rate: z.number(),
+    eligibility: z.object({ max_ltv_pct: z.number() }).optional(),
 });
 
 export type ProductInfo = z.infer<typeof ProductInfoSchema>;

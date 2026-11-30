@@ -14,11 +14,12 @@ Design note -- session-per-tool-call:
     self-contained and avoids cross-tool state leakage.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 
-from db import Application, ApplicationBorrower, CreditReport, PrequalificationDecision
+from db import Application, ApplicationBorrower, AuditEvent, CreditReport, PrequalificationDecision
 from db.database import SessionLocal
 from db.enums import ApplicationStage, DocumentStatus
 from langchain_core.tools import tool
@@ -26,6 +27,7 @@ from langgraph.prebuilt import InjectedState
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from ..services import email as _email
 from ..services.application import (
     InvalidTransitionError,
     get_application,
@@ -42,6 +44,7 @@ from ..services.prequalification import evaluate_prequalification
 from ..services.products import PRODUCTS
 from ..services.rate_lock import get_rate_lock_status
 from ..services.status import get_application_status
+from .mind_integration import remember as _mind_remember
 from .shared import format_enum_label, user_context_from_state
 
 _COMMUNICATION_TYPES = {
@@ -431,6 +434,17 @@ async def lo_submit_to_underwriting(
         readiness = await check_underwriting_readiness(session, user, application_id)
         if readiness is None:
             return "Application not found or you don't have access to it."
+        assigned_workflow = await session.scalar(
+            select(AuditEvent.id)
+            .where(
+                AuditEvent.application_id == application_id,
+                AuditEvent.event_type == "application_handoff",
+                AuditEvent.event_data["action"].as_string() == "borrower_submission",
+            )
+            .limit(1)
+        )
+        if assigned_workflow is not None:
+            return "Use Send to underwriting on the application page to select its assigned underwriter."
 
         if not readiness["is_ready"]:
             lines = ["Cannot submit -- application is not ready:"]
@@ -475,6 +489,12 @@ async def lo_submit_to_underwriting(
         )
         await session.commit()
 
+    asyncio.create_task(
+        _mind_remember(
+            f"Application #{application_id} submitted to underwriting by loan officer",
+            tags=["lo", "underwriting_submission", str(application_id)],
+        )
+    )
     return (
         f"Application {application_id} has been submitted to underwriting. "
         "Stage: UNDERWRITING. The underwriting team will review and may "
@@ -1018,6 +1038,23 @@ async def lo_issue_prequalification(
             },
         )
         await session.commit()
+
+    asyncio.create_task(
+        _mind_remember(
+            f"Pre-qualification issued for application #{application_id}: "
+            f"product {product_id}, max ${max_amount:,.0f}",
+            tags=["lo", "prequalification", str(application_id)],
+        )
+    )
+    asyncio.create_task(
+        _email.notify_prequalification_issued(
+            application_id,
+            product_name,
+            max_amount,
+            product_rate,
+            decision.expires_at.strftime("%Y-%m-%d"),
+        )
+    )
 
     return (
         f"Pre-qualification issued for application #{application_id}:\n"

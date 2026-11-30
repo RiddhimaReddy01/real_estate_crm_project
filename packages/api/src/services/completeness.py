@@ -233,6 +233,8 @@ async def check_underwriting_readiness(
     session: AsyncSession,
     user: UserContext,
     application_id: int,
+    *,
+    allow_processing: bool = False,
 ) -> dict | None:
     """Check whether an application is ready for underwriting submission.
 
@@ -247,12 +249,16 @@ async def check_underwriting_readiness(
 
     blockers: list[str] = []
 
-    # 1. Must be in APPLICATION stage
+    # Direct handoffs can also resume an application already in processing.
     current_stage = app.stage or ApplicationStage.INQUIRY
-    if current_stage != ApplicationStage.APPLICATION:
+    allowed_stages = {ApplicationStage.APPLICATION}
+    if allow_processing:
+        allowed_stages.add(ApplicationStage.PROCESSING)
+    if current_stage not in allowed_stages:
+        stage_label = "'application' or 'processing'" if allow_processing else "'application'"
         blockers.append(
             f"Application is in '{current_stage.value}' stage "
-            f"(must be in 'application' stage to submit)"
+            f"(must be in {stage_label} stage to submit)"
         )
 
     # 2. All required documents must be provided

@@ -267,7 +267,7 @@ class TestLlmExtraction:
 
         with (
             patch("src.services.extraction.SessionLocal") as mock_session_cls,
-            patch("src.services.extraction.get_storage_service", return_value=mock_storage),
+            patch("src.services.document.get_storage_service", return_value=mock_storage),
             patch("src.services.extraction.get_completion", new_callable=AsyncMock) as mock_llm,
         ):
             mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
@@ -311,7 +311,7 @@ class TestProcessDocumentPipeline:
 
         with (
             patch("src.services.extraction.SessionLocal") as mock_session_cls,
-            patch("src.services.extraction.get_storage_service", return_value=mock_storage),
+            patch("src.services.document.get_storage_service", return_value=mock_storage),
             patch("src.services.extraction.get_completion", new_callable=AsyncMock) as mock_llm,
         ):
             mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)

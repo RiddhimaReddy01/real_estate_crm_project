@@ -48,14 +48,19 @@ export class CeoDashboardPage {
         this.heading = page.getByRole("heading", { name: "Executive Dashboard" });
         this.subtitle = page.getByText("Portfolio Health & Operations");
 
-        this.pipelineCard = page.getByText("Pipeline Overview");
-        this.pullThroughRate = page.getByText("Pull-Through Rate");
-        this.avgDaysToClose = page.getByText("Avg Days to Close");
-        this.activeApplications = page.getByText("Active Applications");
+        // Scope to main content area to avoid matching agent chat messages
+        const main = page.locator("main");
 
-        this.denialCard = page.getByText("Denial Analysis");
-        this.overallDenialRate = page.getByText("Overall Denial Rate");
-        this.topDenialReasons = page.getByText("Top Denial Reasons");
+        this.pipelineCard = main.getByRole("heading", { name: "Pipeline Overview" });
+        this.pullThroughRate = main.getByRole("heading", { name: "Pull-Through Rate" })
+            .or(main.getByText("Pull-Through Rate", { exact: true })).first();
+        this.avgDaysToClose = main.getByText("Avg Days to Close", { exact: true }).first();
+        this.activeApplications = main.getByText("Active Applications", { exact: true }).first();
+
+        this.denialCard = main.getByRole("heading", { name: "Denial Analysis" });
+        this.overallDenialRate = main.getByText("Overall Denial Rate", { exact: true }).first();
+        this.topDenialReasons = main.getByRole("heading", { name: "Top Denial Reasons" })
+            .or(main.getByText("Top Denial Reasons", { exact: true })).first();
 
         this.loPerformanceCard = page.getByText("Loan Officer Performance");
         this.loTable = page.locator("table").filter({ has: page.getByText("Denial Rate") });
@@ -67,7 +72,7 @@ export class CeoDashboardPage {
         this.latencyP99 = page.getByText("P99");
         this.monitoringUnavailable = page.getByText("Monitoring Unavailable");
 
-        this.auditCard = page.getByText("Recent Audit Events");
+        this.auditCard = main.getByRole("heading", { name: "Recent Audit Events" });
         this.auditTable = page.locator("table").filter({ has: page.getByText("Event Type") });
         this.auditTableHeaders = this.auditTable.locator("thead th");
         this.auditTableRows = this.auditTable.locator("tbody tr");

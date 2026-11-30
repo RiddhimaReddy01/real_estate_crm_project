@@ -41,6 +41,13 @@ export async function updateDocumentStatus(
     return DocumentSchema.parse(data);
 }
 
+export async function fetchDocumentDownloadUrl(
+    applicationId: number,
+    documentId: number,
+): Promise<{ url: string }> {
+    return apiGet<{ url: string }>(`/api/applications/${applicationId}/documents/${documentId}/download`);
+}
+
 export async function uploadDocument(
     applicationId: number,
     file: File,

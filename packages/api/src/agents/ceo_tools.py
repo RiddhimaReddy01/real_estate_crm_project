@@ -10,22 +10,27 @@ Design note -- session-per-tool-call:
     the rationale.
 """
 
+import json
 from typing import Annotated
 
 from db import Application, ApplicationBorrower, Borrower
 from db.database import SessionLocal
+from db.enums import ApplicationStage
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ..services.analytics import get_denial_trends, get_lo_performance, get_pipeline_summary
+from ..services.application import list_applications
 from ..services.audit import (
     get_decision_trace,
     get_events_by_application,
     search_events,
     write_audit_event,
 )
+from ..services.condition import get_conditions
+from ..services.loan_oversight import get_loan_oversight
 from ..services.model_monitoring import get_model_monitoring_summary
 from .shared import user_context_from_state
 
@@ -63,7 +68,8 @@ async def ceo_pipeline_summary(
 
     lines = [
         f"Pipeline Summary ({summary.time_range_days}-day window):",
-        f"Total active applications: {summary.total_applications}",
+        f"Total active applications: {summary.active_applications}",
+        f"Total applications across all stages: {summary.total_applications}",
         "",
         "By stage:",
     ]
@@ -195,6 +201,77 @@ async def ceo_lo_performance(
 
 
 @tool
+async def ceo_latest_loans(
+    order: str = "updated_at",
+    stage: ApplicationStage | None = None,
+    limit: int = 10,
+    stalled_only: bool = False,
+    overdue_only: bool = False,
+    state: Annotated[dict, InjectedState] = {},
+) -> str:
+    """List recent loans with their current stage and CEO details link.
+
+    Args:
+        order: Use updated_at for recent activity or created_at for new applications.
+        stage: Filter by current application stage.
+        limit: Number of loans to display (1 to 25).
+        stalled_only: Show only stalled applications.
+        overdue_only: Show only applications with overdue conditions.
+    """
+    if order not in {"created_at", "updated_at"} or not 1 <= limit <= 25:
+        return "Choose created_at or updated_at and a limit between 1 and 25."
+
+    user = _user_context_from_state(state)
+    async with SessionLocal() as session:
+        apps, total = await list_applications(
+            session,
+            user,
+            limit=limit,
+            filter_stage=stage,
+            filter_stalled=stalled_only,
+            filter_overdue=overdue_only,
+            sort_by=order,
+        )
+        oversight = await get_loan_oversight(session, apps)
+        title = "Newest applications" if order == "created_at" else "Recently updated loans"
+        lines = [f"{title} ({len(apps)} of {total} matching):"]
+        for app in apps:
+            timestamp = getattr(app, order)
+            stage_label = app.stage.value.replace("_", " ").title()
+            indicators = oversight[app.id]
+            lines.append(
+                f"Application #{app.id} | {stage_label} | {timestamp.isoformat()} | "
+                f"/ceo/loans/{app.id}"
+            )
+            lines.append(
+                f"  Open conditions: {indicators.open_conditions}, overdue: {indicators.overdue_conditions}"
+            )
+            if indicators.days_in_stage is not None:
+                lines.append(f"  Days in current stage: {indicators.days_in_stage}")
+            if indicators.last_milestone and indicators.last_milestone_at:
+                label = indicators.last_milestone.replace("_", " ")
+                lines.append(
+                    f"  Last milestone: {label} at {indicators.last_milestone_at.isoformat()}"
+                )
+        await write_audit_event(
+            session,
+            event_type="query",
+            user_id=user.user_id,
+            user_role=user.role.value,
+            event_data={
+                "tool": "ceo_latest_loans",
+                "order": order,
+                "stage": stage.value if stage else None,
+                "limit": limit,
+                "stalled_only": stalled_only,
+                "overdue_only": overdue_only,
+            },
+        )
+        await session.commit()
+    return "\n".join(lines)
+
+
+@tool
 async def ceo_application_lookup(
     borrower_name: str | None = None,
     application_id: int | None = None,
@@ -256,7 +333,7 @@ async def ceo_application_lookup(
         lines = []
         for app in apps:
             stage = app.stage.value if app.stage else "inquiry"
-            lines.append(f"Application #{app.id}:")
+            lines.append(f"Application #{app.id}: /ceo/loans/{app.id}")
             lines.append(f"  Stage: {stage.replace('_', ' ').title()}")
             if app.assigned_to:
                 lines.append(f"  Assigned LO: {app.assigned_to}")
@@ -273,6 +350,15 @@ async def ceo_application_lookup(
                     role_label = "Primary" if ab.is_primary else "Co-borrower"
                     lines.append(f"  {role_label}: {b.first_name} {b.last_name}")
 
+            conditions = await get_conditions(session, user, app.id, open_only=True)
+            if conditions is not None:
+                lines.append(f"  Outstanding conditions: {len(conditions)}")
+                for condition in conditions:
+                    due = condition["due_date"]
+                    deadline = f", due {due}" if due else ""
+                    lines.append(
+                        f"    {condition['description']} ({condition['status']}{deadline})"
+                    )
             lines.append("")
 
         await write_audit_event(
@@ -316,14 +402,44 @@ async def ceo_audit_trail(
             await session.commit()
             return f"No audit events found for application {application_id}."
 
-        # Format inside session to avoid DetachedInstanceError
-        lines = [f"Audit trail for application #{application_id} ({len(events)} events):", ""]
+        fields_by_type = {
+            "stage_transition": ("from_stage", "to_stage", "reason"),
+            "decision": ("decision_type", "rationale", "new_stage", "denial_reasons"),
+            "decision_made": ("decision_id", "decision"),
+            "application_handoff": ("action", "from_stage", "to_stage", "to_role", "to_name"),
+            "condition_issued": ("condition_id", "description", "severity", "due_date"),
+            "condition_response": ("condition_id", "description"),
+            "condition_cleared": ("condition_id",),
+            "condition_waived": ("condition_id", "waiver_rationale"),
+            "document_status_changed": ("document_id", "from_status", "to_status"),
+            "compliance_check": ("result", "flags"),
+        }
+        lines = [
+            f"Audit trail for application #{application_id} ({len(events)} events):",
+            f"/ceo/loans/{application_id}",
+        ]
         for evt in events:
-            ts = str(evt.timestamp)[:19] if evt.timestamp else "?"
-            line = f"  [{ts}] {evt.event_type}"
-            if evt.user_id:
-                line += f" (by {evt.user_id})"
-            lines.append(line)
+            data = evt.event_data if isinstance(evt.event_data, dict) else {}
+            details = {
+                field: data[field]
+                for field in fields_by_type.get(evt.event_type, ())
+                if data.get(field) is not None
+            }
+            lines.append(
+                json.dumps(
+                    {
+                        "timestamp": evt.timestamp.isoformat() if evt.timestamp else None,
+                        "event_type": evt.event_type,
+                        "actor_id": evt.user_id,
+                        "actor_name": data.get("from_name"),
+                        "actor_role": evt.user_role,
+                        "decision_id": evt.decision_id,
+                        "synthetic": data.get("synthetic") is True,
+                        "details": details,
+                    },
+                    ensure_ascii=False,
+                )
+            )
 
         await write_audit_event(
             session,

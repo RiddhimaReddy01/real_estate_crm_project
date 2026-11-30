@@ -13,25 +13,23 @@ export function Hero() {
                     {/* Text side */}
                     <div className="flex flex-1 flex-col gap-6 text-center lg:text-left">
                         <h1 className="font-display text-4xl font-bold leading-tight tracking-tight text-foreground sm:text-5xl lg:text-6xl">
-                            Your path to{' '}
-                            <span className="text-[#1e3a5f] dark:text-blue-300">homeownership</span>{' '}
-                            starts here
+                            Pre-qualified in minutes.{' '}
+                            <span className="text-[#1e3a5f] dark:text-blue-300">Closed in weeks.</span>
                         </h1>
                         <p className="max-w-xl text-base leading-7 text-muted-foreground lg:max-w-none">
-                            AI-powered mortgage lending that guides you from inquiry to closing.
-                            Get personalized loan recommendations, real-time pre-qualification,
-                            and dedicated support every step of the way.
+                            One platform for every step — from first question to final signature.
+                            Your loan officer, your documents, and your decisions, all in one place.
                         </p>
                         <div className="flex flex-col items-center gap-3 sm:flex-row lg:items-start">
                             <Link
                                 to={'/sign-in' as never}
-                                className="inline-flex items-center gap-2 rounded-md bg-[#cc0000] px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#990000] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#cc0000] focus-visible:ring-offset-2"
+                                className="inline-flex items-center gap-2 rounded-md bg-[#1e3a5f] px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#2b5a8f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1e3a5f] focus-visible:ring-offset-2"
                             >
                                 Get Pre-Qualified
                             </Link>
                             <button
                                 onClick={() => openChat("What mortgage products do you offer? I'd like to compare my options.")}
-                                className="inline-flex items-center gap-2 rounded-md bg-[#cc0000] px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#990000] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#cc0000] focus-visible:ring-offset-2"
+                                className="inline-flex items-center gap-2 rounded-md border border-[#1e3a5f] px-6 py-3 text-sm font-bold text-[#1e3a5f] transition-colors hover:bg-[#1e3a5f]/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1e3a5f] focus-visible:ring-offset-2 dark:border-blue-300 dark:text-blue-300"
                             >
                                 Explore Products
                             </button>
@@ -50,7 +48,7 @@ export function Hero() {
                         <div
                             className="absolute -bottom-4 left-4 flex items-center gap-3 rounded-xl border border-border bg-white px-4 py-3 shadow-lg dark:bg-card"
                         >
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-green-100 text-green-600">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#C17F3A]/10 text-[#C17F3A]">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="h-4 w-4">
                                     <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                                 </svg>

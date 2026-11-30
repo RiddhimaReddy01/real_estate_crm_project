@@ -191,7 +191,8 @@ async def test_seed_creates_borrowers():
 
 
 @pytest.mark.asyncio
-async def test_seed_idempotent():
+@pytest.mark.parametrize("changed_config", [False, True])
+async def test_seed_idempotent(changed_config):
     """Second call without force returns early, no duplicates."""
     from src.services.seed.fixtures import compute_config_hash
     from src.services.seed.seeder import seed_demo_data
@@ -199,10 +200,10 @@ async def test_seed_idempotent():
     session = AsyncMock()
     compliance_session = AsyncMock()
 
-    # Existing manifest -- hash must match current fixtures to trigger early return
+    # Existing manifests must not trigger an implicit refresh when fixtures change.
     manifest = MagicMock()
     manifest.seeded_at = datetime(2026, 1, 1, 0, 0, 0)
-    manifest.config_hash = compute_config_hash()
+    manifest.config_hash = "previous-fixtures" if changed_config else compute_config_hash()
 
     mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = manifest

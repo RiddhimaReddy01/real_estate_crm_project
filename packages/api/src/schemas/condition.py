@@ -3,7 +3,7 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import Pagination
 
@@ -22,6 +22,7 @@ class ConditionItem(BaseModel):
     iteration_count: int = 0
     waiver_rationale: str | None = None
     created_at: datetime | None = None
+    document_ids: list[int] = Field(default_factory=list)
 
 
 class ConditionListResponse(BaseModel):
@@ -40,4 +41,4 @@ class ConditionResponse(BaseModel):
 class ConditionRespondRequest(BaseModel):
     """Request body for responding to a condition with text."""
 
-    response_text: str
+    response_text: str = Field(min_length=1, max_length=2000, pattern=r"\S")

@@ -104,5 +104,13 @@ export default defineConfig({
             },
         },
 
+        // Cross-persona feature tests -- each describe block supplies its own storageState
+        {
+            name: "features",
+            testMatch: "features/**/*.spec.ts",
+            dependencies: ["auth-setup"],
+            use: { ...devices["Desktop Chrome"] },
+        },
+
     ],
 });

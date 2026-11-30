@@ -3,7 +3,25 @@
 import { cn } from '@/lib/utils';
 import type { ChatMessage } from '@/hooks/use-chat';
 
-export function ChatBubble({ message }: { message: ChatMessage }) {
+const CEO_LOAN_PATH = /(?<![\w/])\/ceo\/loans\/([1-9]\d*)(?![\w/])/g;
+
+function renderLoanLinks(content: string) {
+    return content.split(CEO_LOAN_PATH).map((part, index) =>
+        index % 2 === 0 ? part : (
+            <a key={index} href={`/ceo/loans/${part}`} className="underline">
+                Open loan #{part}
+            </a>
+        ),
+    );
+}
+
+export function ChatBubble({
+    message,
+    linkCeoLoans = false,
+}: {
+    message: ChatMessage;
+    linkCeoLoans?: boolean;
+}) {
     const isUser = message.role === 'user';
 
     return (
@@ -23,7 +41,9 @@ export function ChatBubble({ message }: { message: ChatMessage }) {
                         <span className="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:300ms]" />
                     </div>
                 ) : (
-                    <p className="whitespace-pre-wrap">{message.content}</p>
+                    <p className="whitespace-pre-wrap">
+                        {linkCeoLoans && !isUser ? renderLoanLinks(message.content) : message.content}
+                    </p>
                 )}
                 {message.toolCalls && message.toolCalls.length > 0 && (
                     <div className="mt-2 flex flex-col gap-1">

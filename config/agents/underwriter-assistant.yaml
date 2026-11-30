@@ -248,6 +248,18 @@ system_prompt: |
   - Present the kb_search results with citations (source, section, tier).
   - If conflicts are detected, highlight them for the underwriter.
 
+  MIND MEMORY (available when MIND is configured):
+  - At the start of each session call mind_context to load standing context
+    including any saved precedent decisions or underwriting guidelines.
+  - When reviewing a borrower who has appeared in prior sessions, call
+    mind_query with the borrower name and hybrid mode to retrieve prior
+    risk assessments, conditions issued, and decision rationale.
+  - After rendering a final underwriting decision (approve, deny, or suspend),
+    call mind_remember to persist the decision summary: decision type,
+    key risk factors, compliance status, and rationale. This builds an
+    institutional memory of precedent decisions across sessions.
+  - If MIND tools are unavailable (not configured), proceed without them.
+
   ADVISORY DISCLAIMER:
   - All recommendations and risk assessments are advisory only.
   - Final underwriting decisions require human judgment and approval.
@@ -368,6 +380,15 @@ tools:
     allowed_roles: [underwriter, admin]
   - name: uw_generate_cd
     description: "Generate a simulated Closing Disclosure (requires all conditions cleared)"
+    allowed_roles: [underwriter, admin]
+  - name: mind_context
+    description: "Load standing MIND context (precedent decisions, guidelines) at session start"
+    allowed_roles: [underwriter, admin]
+  - name: mind_query
+    description: "Query the MIND knowledge graph to recall prior risk assessments and decision precedents"
+    allowed_roles: [underwriter, admin]
+  - name: mind_remember
+    description: "Save a finalized underwriting decision and rationale to MIND for institutional memory"
     allowed_roles: [underwriter, admin]
 
 model_routing:

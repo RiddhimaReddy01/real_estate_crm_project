@@ -7,7 +7,7 @@ and tracking collection progress.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 
@@ -22,6 +22,16 @@ from ..schemas.auth import UserContext
 from ..services.application import create_application
 from ..services.intake_validation import validate_field
 from ..services.scope import apply_data_scope
+
+SUBMISSION_REQUIRED_FIELDS = {
+    "property_address": "Property address",
+    "property_value": "Estimated property value",
+    "loan_amount": "Loan amount",
+    "loan_type": "Loan type",
+    "employment_status": "Employment status",
+    "gross_monthly_income": "Gross monthly income",
+    "monthly_debts": "Monthly debt payments",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +192,9 @@ async def update_application_fields(
     session: AsyncSession,
     user: UserContext,
     application_id: int,
-    fields: dict[str, str],
+    fields: Mapping[str, str | None],
+    *,
+    allow_clear: bool = False,
 ) -> dict:
     """Validate and persist field values for an application.
 
@@ -220,13 +232,15 @@ async def update_application_fields(
             errors[field_name] = f"Unknown field: {field_name}"
             continue
 
-        is_valid, error_msg, normalized = validate_field(field_name, str(raw_value))
-        if not is_valid:
-            errors[field_name] = error_msg
-            continue
-
         table, column, converter = REQUIRED_FIELDS[field_name]
-        converted = converter(normalized)
+        if raw_value is None and allow_clear:
+            converted = None
+        else:
+            is_valid, error_msg, normalized = validate_field(field_name, str(raw_value))
+            if not is_valid:
+                errors[field_name] = error_msg
+                continue
+            converted = converter(normalized)
 
         # Determine target object and track corrections
         if table == "application":
@@ -247,9 +261,11 @@ async def update_application_fields(
         updated.append(field_name)
 
     # Auto-compute DTI when both income and debts are present
-    if financials.gross_monthly_income and financials.monthly_debts:
-        if financials.gross_monthly_income > 0:
+    if {"gross_monthly_income", "monthly_debts"}.intersection(updated):
+        if financials.gross_monthly_income and financials.monthly_debts is not None:
             financials.dti_ratio = financials.monthly_debts / financials.gross_monthly_income
+        else:
+            financials.dti_ratio = None
 
     await session.flush()
 

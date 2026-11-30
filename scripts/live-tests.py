@@ -856,7 +856,7 @@ async def ws_chat(path: str, agent: str, message: str,
                         result.error = msg.get("content", "")[:120]
                         ok(f"{agent} no safety block", False, f"safety: {result.error}")
                         return result
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
             ok(f"{agent} connected", True)
@@ -937,8 +937,9 @@ async def test_embedding_model(c: httpx.AsyncClient):
 
     # 1. Direct embedding endpoint test (remote provider only)
     # Read the embedding config from the models.yaml via the running app
-    import yaml
     from pathlib import Path
+
+    import yaml
 
     config_path = Path(__file__).resolve().parents[0] / ".." / "config" / "models.yaml"
     try:

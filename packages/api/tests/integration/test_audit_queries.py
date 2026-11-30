@@ -187,6 +187,23 @@ class TestAuditSearch:
         assert len(events) == 1
         assert events[0].event_type == "tool_call"
 
+    async def test_should_page_filtered_processing_milestones(self, db_session):
+        ids = await _seed_audit_data(db_session)
+        filters = {
+            "application_id": ids["app1_id"],
+            "workflow": True,
+            "sort_by": "event_type",
+            "sort_dir": "asc",
+        }
+        first = await search_events(db_session, limit=1, **filters)
+        second = await search_events(db_session, limit=1, offset=1, **filters)
+        third = await search_events(db_session, limit=1, offset=2, **filters)
+        technical = await search_events(db_session, application_id=ids["app1_id"], workflow=False)
+
+        assert [event.event_type for event in first + second] == ["decision", "stage_transition"]
+        assert third == []
+        assert [event.event_type for event in technical] == ["tool_call"]
+
     async def test_should_respect_limit(self, db_session):
         await _seed_audit_data(db_session)
         events = await search_events(db_session, days=30, limit=2)

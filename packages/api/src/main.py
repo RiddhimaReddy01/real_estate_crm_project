@@ -1,7 +1,13 @@
 # This project was developed with assistance from AI tools.
 """FastAPI application entry point."""
 
+import asyncio
 import logging
+import sys
+
+# psycopg requires SelectorEventLoop on Windows (ProactorEventLoop is the default)
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 import uuid
 from contextlib import asynccontextmanager
 
@@ -14,6 +20,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .admin import setup_admin
 from .agents.mcp_integration import init_mcp_client, shutdown_mcp_client
+from .agents.mind_integration import init_mind_client, is_mind_available
+from .agents.mind_integration import shutdown_mind_client as shutdown_mind_client
 from .core.config import settings
 from .inference.safety import log_safety_status
 from .middleware.pii import PIIMaskingMiddleware
@@ -24,8 +32,10 @@ from .routes import (
     applications,
     audit,
     borrower_chat,
+    borrower_workflow,
     ceo_chat,
     chat,
+    closing,
     decisions,
     documents,
     health,
@@ -35,6 +45,7 @@ from .routes import (
     public,
     underwriter_chat,
     underwriting,
+    workflow,
 )
 from .schemas.error import ErrorResponse
 
@@ -74,12 +85,20 @@ async def lifespan(_app: FastAPI):
 
     conversation_service = get_conversation_service()
     await conversation_service.initialize(settings.DATABASE_URL)
-    init_storage_service(settings)
+    if settings.S3_ENDPOINT:
+        try:
+            init_storage_service(settings)
+        except Exception:
+            logger.warning("S3 storage service unavailable", exc_info=True)
     init_extraction_service()
     await init_mcp_client(
         settings.MCP_RISK_SERVER_URL,
         predictive_model_url=settings.PREDICTIVE_MODEL_MCP_URL,
     )
+    if settings.MIND_API_KEY:
+        await init_mind_client(settings.MIND_MCP_URL, settings.MIND_API_KEY)
+    else:
+        logger.info("MIND_API_KEY not set -- MIND tools disabled")
     await _auto_seed()
 
     a2a_task = None
@@ -100,6 +119,7 @@ async def lifespan(_app: FastAPI):
         except asyncio.CancelledError:
             pass
     await shutdown_mcp_client()
+    await shutdown_mind_client()
     await conversation_service.shutdown()
     logger.info("Shutdown complete")
 
@@ -168,7 +188,12 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """Convert Pydantic validation errors to RFC 7807 Problem Details."""
     request_id = request.headers.get("x-request-id", str(uuid.uuid4()))
-    body = _build_error(422, str(exc.errors()), request_id, instance=str(request.url.path))
+    detail = (
+        "Enter a valid username, password, and persona."
+        if request.url.path == "/api/public/demo-signup"
+        else str(exc.errors())
+    )
+    body = _build_error(422, detail, request_id, instance=str(request.url.path))
     return JSONResponse(status_code=422, content=body.model_dump())
 
 
@@ -187,6 +212,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 app.include_router(health.router, prefix="/health", tags=["health"])
 app.include_router(public.router, prefix="/api/public", tags=["public"])
 app.include_router(applications.router, prefix="/api/applications", tags=["applications"])
+app.include_router(borrower_workflow.router, prefix="/api/applications", tags=["borrower-workflow"])
+app.include_router(closing.router, prefix="/api/applications", tags=["closing"])
+app.include_router(workflow.router, prefix="/api/workflow", tags=["workflow"])
 app.include_router(chat.router, prefix="/api", tags=["chat"])
 app.include_router(borrower_chat.router, prefix="/api", tags=["chat"])
 app.include_router(loan_officer_chat.router, prefix="/api", tags=["chat"])
@@ -211,6 +239,7 @@ async def feature_flags() -> dict[str, bool]:
     return {
         "predictive_model": settings.PREDICTIVE_MODEL_MCP_URL is not None,
         "kagenti_a2a": settings.KAGENTI_ENABLED,
+        "mind": is_mind_available(),
     }
 
 

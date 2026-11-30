@@ -4,9 +4,20 @@
 import asyncio
 import logging
 
+from botocore.exceptions import ClientError
 from db import Document, get_db
 from db.enums import DocumentType, UserRole
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -262,6 +273,71 @@ async def update_document(
             detail="Document not found",
         )
     return DocumentResponse.model_validate(doc)
+
+
+@router.get(
+    "/applications/{application_id}/documents/{document_id}/download",
+    dependencies=[Depends(require_roles(*_CONTENT_ROLES))],
+)
+async def get_document_download_url(
+    application_id: int,
+    document_id: int,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Get a presigned download URL for a document (1-hour expiry)."""
+    try:
+        url = await doc_service.get_document_download_url(session, user, document_id)
+    except DocumentAccessDenied as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if url is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return {"url": url, "expires_in": 3600}
+
+
+@router.get(
+    "/applications/{application_id}/documents/{document_id}/preview",
+    dependencies=[Depends(require_roles(*_CONTENT_ROLES))],
+    response_class=Response,
+)
+async def preview_document(
+    application_id: int,
+    document_id: int,
+    user: CurrentUser,
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    doc = await doc_service.get_document(session, user, document_id)
+    if doc is None or doc.application_id != application_id:
+        raise HTTPException(404, "Document not found")
+    try:
+        key = doc_service.get_document_content(user, doc)
+    except DocumentAccessDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if not key:
+        raise HTTPException(404, "No file is available for this document")
+
+    try:
+        data = await doc_service.read_document_file(session, doc)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "No file is available for this document") from exc
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "404", "NotFound"}:
+            raise HTTPException(404, "No file is available for this document") from exc
+        raise
+
+    if data.startswith(b"%PDF-"):
+        media_type = "application/pdf"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        media_type = "image/png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        media_type = "image/jpeg"
+    else:
+        raise HTTPException(415, "This file cannot be previewed")
+    return Response(
+        data,
+        media_type=media_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get(

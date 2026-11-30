@@ -11,7 +11,6 @@ import {
     Home,
     MapPin,
     Briefcase,
-    Send,
     Upload,
     AlertTriangle,
     CheckCircle2,
@@ -20,6 +19,10 @@ import {
 import { CameraCapture } from '@/components/camera-capture';
 import { useApplication } from '@/hooks/use-applications';
 import { useDocuments, useCompleteness, useExtractions, useUploadDocument, useUpdateDocumentStatus } from '@/hooks/use-documents';
+import { DocumentPreview } from '@/components/document-preview';
+import { LoanReview } from '@/components/loan-review';
+import { StaffClosingCard } from '@/components/loan-closing';
+import { useResolveDocumentRequest } from '@/hooks/use-staff-workflow';
 import { useConditions } from '@/hooks/use-conditions';
 import { useRateLock } from '@/hooks/use-rate-lock';
 import { formatCurrency, formatDate, formatPercent } from '@/lib/format';
@@ -33,8 +36,6 @@ import type { RateLockResponse } from '@/schemas/rate-lock';
 import type { Condition } from '@/schemas/conditions';
 import { cn } from '@/lib/utils';
 import { DOC_TYPE_LABELS, STAGE_BADGE } from '@/lib/labels';
-
-const SUBMIT_UW_STAGES = new Set<ApplicationStage>(['application', 'processing']);
 
 export const Route = createFileRoute('/_authenticated/loan-officer/$applicationId')({
     component: LoanDetail,
@@ -177,29 +178,6 @@ function DetailHeader({ app, rateLock }: { app: ApplicationResponse; rateLock: R
                             )}
                         </div>
                     </div>
-                </div>
-                <div className="flex gap-2">
-                    <button
-                        onClick={() => chatPrefill(`Please request any missing documents for application #${app.id}.`)}
-                        className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                        <Upload className="h-4 w-4" />
-                        Request Documents
-                    </button>
-                    {(() => {
-                        const canSubmit = SUBMIT_UW_STAGES.has(app.stage as ApplicationStage);
-                        return (
-                            <button
-                                onClick={() => chatPrefill(`Submit application #${app.id} to underwriting.`)}
-                                disabled={!canSubmit}
-                                title={canSubmit ? undefined : `Not available in ${APPLICATION_STAGE_LABELS[app.stage]} stage`}
-                                className="flex items-center gap-1.5 rounded-lg bg-[#1e3a5f] px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152e42] disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                                <Send className="h-4 w-4" />
-                                Submit to Underwriting
-                            </button>
-                        );
-                    })()}
                 </div>
             </div>
         </CardShell>
@@ -398,7 +376,7 @@ function DocumentUpload({ appId }: { appId: number }) {
                 />
             </div>
             {upload.isError && (
-                <p className="mt-2 text-sm text-red-600">Upload failed. Please try again.</p>
+                <p role="alert" className="mt-2 text-sm text-red-600">{upload.error.message}</p>
             )}
         </CardShell>
     );
@@ -435,7 +413,10 @@ function ExtractionDetails({ appId, documentId }: { appId: number; documentId: n
 function DocumentsTab({ appId }: { appId: number }) {
     const [expandedDocId, setExpandedDocId] = useState<number | null>(null);
     const { data: documents, isLoading: docsLoading } = useDocuments(appId);
-    const { data: completeness, isLoading: compLoading } = useCompleteness(appId);
+    const hasProcessingDocuments = documents?.data.some(({ status }) =>
+        status === 'uploaded' || status === 'processing' || status === 'processing_complete',
+    );
+    const { data: completeness, isLoading: compLoading } = useCompleteness(appId, hasProcessingDocuments);
     const statusMutation = useUpdateDocumentStatus(appId);
 
     if (docsLoading || compLoading) {
@@ -450,6 +431,9 @@ function DocumentsTab({ appId }: { appId: number }) {
     }
 
     const missingDocs = completeness?.requirements.filter((r) => !r.is_provided) ?? [];
+    const checklistDocumentByType = new Map(
+        completeness?.requirements.map(({ doc_type, document_id }) => [doc_type, document_id]),
+    );
 
     return (
         <div className="flex flex-col gap-6">
@@ -485,6 +469,12 @@ function DocumentsTab({ appId }: { appId: number }) {
                 </CardShell>
             )}
 
+            {statusMutation.isError && (
+                <p role="alert" className="text-sm text-red-600">
+                    {statusMutation.error.message}
+                </p>
+            )}
+
             {/* Documents table */}
             <CardShell className="overflow-x-auto p-0">
                 <table className="w-full text-sm">
@@ -500,6 +490,7 @@ function DocumentsTab({ appId }: { appId: number }) {
                         {documents && documents.data.length > 0 ? (
                             documents.data.map((doc) => {
                                 const isExpanded = expandedDocId === doc.id;
+                                const checklistDocumentId = checklistDocumentByType.get(doc.doc_type);
                                 return (
                                     <React.Fragment key={doc.id}>
                                         <tr
@@ -512,6 +503,13 @@ function DocumentsTab({ appId }: { appId: number }) {
                                                     <span className="font-medium text-foreground">
                                                         {DOC_TYPE_LABELS[doc.doc_type] ?? doc.doc_type}
                                                     </span>
+                                                    {checklistDocumentId != null && (
+                                                        <span className="text-xs text-muted-foreground">
+                                                            {checklistDocumentId === doc.id
+                                                                ? 'Used for checklist'
+                                                                : 'Other upload for this requirement'}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </td>
                                             <td className="px-4 py-3">
@@ -538,6 +536,7 @@ function DocumentsTab({ appId }: { appId: number }) {
                                             <td className="px-4 py-3 text-muted-foreground">{formatDate(doc.created_at)}</td>
                                             <td className="px-4 py-3">
                                                 <div className="flex items-center gap-2">
+                                                    <DocumentPreview applicationId={appId} documentId={doc.id} />
                                                     {doc.status === 'processing_complete' && (
                                                         <>
                                                             <button
@@ -596,8 +595,10 @@ function DocumentsTab({ appId }: { appId: number }) {
 
 // -- Conditions tab -----------------------------------------------------------
 
-function ConditionsTab({ appId }: { appId: number }) {
+function ConditionsTab({ appId, stage }: { appId: number; stage: ApplicationStage }) {
     const { data: conditions, isLoading } = useConditions(appId);
+    const resolve = useResolveDocumentRequest(appId);
+    const canResolve = stage === 'application' || stage === 'processing';
 
     if (isLoading) {
         return (
@@ -620,11 +621,9 @@ function ConditionsTab({ appId }: { appId: number }) {
         );
     }
 
-    const isActionable = (status: string | null | undefined) =>
-        status === 'open' || status === 'responded' || status === 'escalated';
-
     return (
         <CardShell className="overflow-hidden p-0">
+            {resolve.error && <p role="alert" className="m-4 text-sm text-red-600">{resolve.error.message}</p>}
             <table className="w-full text-sm">
                 <thead>
                     <tr className="border-b border-border bg-slate-50 dark:bg-slate-800/50">
@@ -660,12 +659,14 @@ function ConditionsTab({ appId }: { appId: number }) {
                             </td>
                             <td className="px-4 py-3 text-muted-foreground">{formatDate(cond.due_date)}</td>
                             <td className="px-4 py-3">
-                                {isActionable(cond.status) ? (
+                                {canResolve && (cond.status === 'responded' || cond.status === 'under_review') ? (
                                     <button
-                                        onClick={() => chatPrefill(`Respond to condition "${cond.description}" on application #${appId}.`)}
+                                        type="button"
+                                        disabled={resolve.isPending}
+                                        onClick={() => resolve.mutate(cond.id)}
                                         className="text-xs font-medium text-[#1e3a5f] hover:underline"
                                     >
-                                        Respond
+                                        Mark resolved
                                     </button>
                                 ) : null}
                             </td>
@@ -684,9 +685,21 @@ function LoanDetail() {
     const { applicationId } = Route.useParams();
     const appId = Number(applicationId);
     const [activeTab, setActiveTab] = useState<Tab>('profile');
+    const [transferredTo, setTransferredTo] = useState<{ appId: number; name: string }>();
 
     const { data: app, isLoading: appLoading } = useApplication(appId);
     const { data: rateLock } = useRateLock(appId);
+
+    if (transferredTo?.appId === appId) {
+        return (
+            <div className="mx-auto max-w-[1280px] p-6 md:p-8">
+                <CardShell>
+                    <p role="status" className="mb-3 font-semibold">Application #{appId} transferred to {transferredTo.name}.</p>
+                    <Link to="/loan-officer" className="text-sm font-medium text-[#1e3a5f] hover:underline">Back to pipeline</Link>
+                </CardShell>
+            </div>
+        );
+    }
 
     if (appLoading) {
         return (
@@ -729,6 +742,8 @@ function LoanDetail() {
             <div className="mb-6">
                 <DetailHeader app={app} rateLock={rateLock} />
             </div>
+            <LoanReview key={app.id} applicationId={appId} stage={app.stage} onTransferred={(name) => setTransferredTo({ appId, name })} />
+            <StaffClosingCard applicationId={appId} stage={app.stage} />
 
             {/* Tabs */}
             <div className="mb-6 flex gap-1 overflow-x-auto border-b border-border">
@@ -757,7 +772,7 @@ function LoanDetail() {
             {activeTab === 'profile' && <ProfileTab app={app} />}
             {activeTab === 'financial' && <FinancialSummaryTab app={app} />}
             {activeTab === 'documents' && <DocumentsTab appId={appId} />}
-            {activeTab === 'conditions' && <ConditionsTab appId={appId} />}
+            {activeTab === 'conditions' && <ConditionsTab appId={appId} stage={app.stage} />}
         </div>
     );
 }

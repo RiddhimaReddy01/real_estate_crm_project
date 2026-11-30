@@ -10,6 +10,7 @@ export const ApplicationStageSchema = z.enum([
     'underwriting',
     'conditional_approval',
     'clear_to_close',
+    'signed',
     'closed',
     'denied',
     'withdrawn',
@@ -24,6 +25,7 @@ export const APPLICATION_STAGE_LABELS: Record<ApplicationStage, string> = {
     underwriting: 'Underwriting',
     conditional_approval: 'Decision',
     clear_to_close: 'Clear to Close',
+    signed: 'Signed',
     closed: 'Closed',
     denied: 'Denied',
     withdrawn: 'Withdrawn',
@@ -37,6 +39,7 @@ export const STAGE_ORDER: ApplicationStage[] = [
     'underwriting',
     'conditional_approval',
     'clear_to_close',
+    'signed',
     'closed',
 ];
 

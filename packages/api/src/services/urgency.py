@@ -26,6 +26,7 @@ EXPECTED_STAGE_DAYS: dict[ApplicationStage, int] = {
     ApplicationStage.UNDERWRITING: 5,
     ApplicationStage.CONDITIONAL_APPROVAL: 10,
     ApplicationStage.CLEAR_TO_CLOSE: 7,
+    ApplicationStage.SIGNED: 3,
 }
 
 # Condition statuses that count as resolved

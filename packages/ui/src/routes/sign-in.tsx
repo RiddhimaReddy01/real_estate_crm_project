@@ -50,6 +50,21 @@ function SignIn() {
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(false);
+    const [signupEnabled, setSignupEnabled] = useState(false);
+    const [isSigningUp, setIsSigningUp] = useState(false);
+    const [persona, setPersona] = useState<UserRole>('borrower');
+    const [notice, setNotice] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!isKeycloak) return;
+        const controller = new AbortController();
+        fetch('/api/public/demo-signup', { signal: controller.signal })
+            .then(async (response) => {
+                if (response.ok) setSignupEnabled((await response.json()).enabled === true);
+            })
+            .catch(() => {});
+        return () => controller.abort();
+    }, [isKeycloak]);
 
     // When Keycloak SSO resolves and user is authenticated, redirect to their dashboard
     useEffect(() => {
@@ -81,6 +96,16 @@ function SignIn() {
             setPassword('demo1234'); // #notsecret
         }
         setError(null);
+        setNotice(null);
+    }
+
+    function toggleSignup() {
+        setIsSigningUp(!isSigningUp);
+        setEmail('');
+        setPassword('');
+        setError(null);
+        setNotice(null);
+        setShowPassword(false);
     }
 
     async function handleSignIn(e: React.FormEvent) {
@@ -88,7 +113,23 @@ function SignIn() {
         setError(null);
         setIsLoading(true);
         try {
-            await signInWithCredentials(email, password);
+            if (isSigningUp) {
+                const response = await fetch('/api/public/demo-signup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: email.trim(), password, persona }),
+                });
+                if (!response.ok) {
+                    const body = await response.json().catch(() => null);
+                    throw new Error(typeof body?.detail === 'string' ? body.detail : 'Account creation failed.');
+                }
+                setIsSigningUp(false);
+                setPassword('');
+                setShowPassword(false);
+                setNotice('Account created. Sign in with your username and password.');
+                return;
+            }
+            await signInWithCredentials(email.trim(), password);
             // useEffect above handles redirect once isAuthenticated + user are set
             if (!isKeycloak) {
                 const match = Object.values(DEV_USERS).find((u) => u.email === email);
@@ -147,10 +188,10 @@ function SignIn() {
                         {/* Heading */}
                         <div>
                             <h2 className="text-3xl font-bold tracking-tight text-foreground">
-                                Sign In
+                                {isSigningUp ? 'Create a demo account' : 'Sign In'}
                             </h2>
                             <p className="mt-2 text-muted-foreground">
-                                Access your mortgage dashboard to manage your loans.
+                                {isSigningUp ? 'Choose the persona you want to use in the demo.' : 'Access your mortgage dashboard to manage your loans.'}
                             </p>
                         </div>
 
@@ -161,8 +202,16 @@ function SignIn() {
                             <div className="relative">
                                 <input
                                     id="email"
-                                    type="email"
-                                    placeholder="Email Address"
+                                    type={isSigningUp || signupEnabled ? 'text' : 'email'}
+                                    placeholder={isSigningUp ? 'Username' : signupEnabled ? 'Username or email' : 'Email Address'}
+                                    aria-label={isSigningUp ? 'Username' : signupEnabled ? 'Username or email' : 'Email address'}
+                                    autoComplete="username"
+                                    autoCapitalize="none"
+                                    required
+                                    minLength={isSigningUp ? 3 : undefined}
+                                    maxLength={isSigningUp ? 32 : undefined}
+                                    pattern={isSigningUp ? '[a-z0-9][a-z0-9_.\\-]+' : undefined}
+                                    title={isSigningUp ? 'Use 3–32 lowercase letters, numbers, dots, underscores, or hyphens.' : undefined}
                                     value={email}
                                     onChange={(e) => setEmail(e.target.value)}
                                     className="block w-full rounded-lg border border-slate-300 bg-transparent px-4 py-3.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-[#1e3a5f] focus:outline-none focus:ring-1 focus:ring-[#1e3a5f] dark:border-slate-600"
@@ -173,6 +222,11 @@ function SignIn() {
                                     id="password"
                                     type={showPassword ? 'text' : 'password'}
                                     placeholder="Password"
+                                    aria-label="Password"
+                                    autoComplete={isSigningUp ? 'new-password' : 'current-password'}
+                                    required
+                                    minLength={isSigningUp ? 8 : undefined}
+                                    maxLength={isSigningUp ? 128 : undefined}
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     className="block w-full rounded-lg border border-slate-300 bg-transparent px-4 py-3.5 pr-12 text-sm text-foreground placeholder:text-muted-foreground focus:border-[#1e3a5f] focus:outline-none focus:ring-1 focus:ring-[#1e3a5f] dark:border-slate-600"
@@ -191,7 +245,20 @@ function SignIn() {
                                 </button>
                             </div>
 
-                            <div className="flex items-center justify-between">
+                            {isSigningUp ? (
+                                <label className="flex flex-col gap-2 text-sm font-medium">
+                                    Persona
+                                    <select
+                                        value={persona}
+                                        onChange={(e) => setPersona(e.target.value as UserRole)}
+                                        className="rounded-lg border border-slate-300 bg-background px-4 py-3 dark:border-slate-600"
+                                    >
+                                        {PERSONAS.map(({ role, label }) => (
+                                            <option key={role} value={role}>{label}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            ) : <div className="flex items-center justify-between">
                                 <label className="flex cursor-pointer items-center gap-2">
                                     <input
                                         type="checkbox"
@@ -207,10 +274,12 @@ function SignIn() {
                                 >
                                     Forgot Password?
                                 </button>
-                            </div>
+                            </div>}
+
+                            {notice && !error && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
 
                             {error && (
-                                <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">
+                                <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">
                                     {error}
                                 </p>
                             )}
@@ -220,12 +289,18 @@ function SignIn() {
                                 disabled={isLoading}
                                 className="flex h-12 w-full items-center justify-center rounded-lg bg-[#1e3a5f] text-base font-bold text-white shadow-lg shadow-[#1e3a5f]/30 transition hover:bg-[#152e42] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f] focus:ring-offset-2 disabled:opacity-60"
                             >
-                                {isLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Sign In'}
+                                {isLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : isSigningUp ? 'Create account' : 'Sign In'}
                             </button>
+                            {signupEnabled && (
+                                <button type="button" disabled={isLoading} onClick={toggleSignup}
+                                    className="self-center text-sm font-semibold text-[#1e3a5f] hover:underline dark:text-blue-400">
+                                    {isSigningUp ? 'Return to sign in' : 'Sign up for a demo account'}
+                                </button>
+                            )}
                         </form>
 
                         {/* Persona demo login */}
-                        <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 p-6 dark:border-white/10 dark:bg-white/5">
+                        {!isSigningUp && <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 p-6 dark:border-white/10 dark:bg-white/5">
                             <p className="mb-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                                 Persona Demo Login
                             </p>
@@ -249,7 +324,7 @@ function SignIn() {
                                     </button>
                                 ))}
                             </div>
-                        </div>
+                        </div>}
                     </div>
                 </div>
             </div>

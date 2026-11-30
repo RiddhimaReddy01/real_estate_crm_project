@@ -9,11 +9,12 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 
 import jwt as pyjwt
 from db.enums import UserRole
-from fastapi import APIRouter, Depends, Query, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
 from ..agents.registry import get_agent
@@ -24,11 +25,44 @@ from ..middleware.auth import CurrentUser, _decode_token, _resolve_role, require
 from ..middleware.pii import _mask_pii_recursive
 from ..observability import set_trace_context
 from ..schemas.auth import UserContext
+from ..schemas.borrower_workflow import BorrowerIntakeResponse
+from ..schemas.completeness import CompletenessResponse
 from ..schemas.conversation import ConversationHistoryResponse
 from ..services.audit import write_audit_event
 from ..services.conversation import ConversationService, get_conversation_service
+from ..services.status import STAGE_INFO
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# One-time WebSocket ticket store -- prevents JWT from appearing in WS URLs
+# ---------------------------------------------------------------------------
+
+_TICKET_TTL = 30  # seconds
+_tickets: dict[str, tuple["UserContext", float]] = {}
+
+
+def issue_ws_ticket(user: "UserContext") -> str:
+    """Issue a one-time ticket valid for _TICKET_TTL seconds.
+
+    Lazily purges expired entries on each call to bound memory growth.
+    """
+    now = time.monotonic()
+    expired = [k for k, (_, exp) in list(_tickets.items()) if exp < now]
+    for k in expired:
+        del _tickets[k]
+    tid = str(uuid.uuid4())
+    _tickets[tid] = (user, now + _TICKET_TTL)
+    return tid
+
+
+def consume_ws_ticket(ticket: str) -> "UserContext | None":
+    """Consume a ticket exactly once. Returns None if missing or expired."""
+    entry = _tickets.pop(ticket, None)
+    if entry is None:
+        return None
+    user, exp = entry
+    return user if time.monotonic() <= exp else None
 
 
 async def authenticate_websocket(
@@ -52,6 +86,18 @@ async def authenticate_websocket(
             name=ws.query_params.get("dev_name", "Dev User"),
             data_scope=build_data_scope(role, user_id),
         )
+
+    # Prefer one-time ticket (keeps JWT out of WS URLs / server logs)
+    ticket = ws.query_params.get("ticket")
+    if ticket:
+        user = consume_ws_ticket(ticket)
+        if user is None:
+            await ws.close(code=4001, reason="Invalid or expired ticket")
+            return None
+        if required_role is not None and user.role != required_role:
+            await ws.close(code=4003, reason="Insufficient permissions")
+            return None
+        return user
 
     token = ws.query_params.get("token")
 
@@ -108,7 +154,8 @@ async def run_agent_stream(
     use_checkpointer: bool,
     messages_fallback: list | None,
     pii_mask: bool = False,
-    system_context: str = "",
+    borrower_user: UserContext | None = None,
+    application_id: int | None = None,
 ) -> None:
     """Run the agent streaming loop over an accepted WebSocket.
 
@@ -125,8 +172,8 @@ async def run_agent_stream(
         use_checkpointer: Whether checkpoint persistence is active.
         messages_fallback: Mutable list for local message tracking when
             checkpointer is unavailable. Pass ``None`` when using checkpointer.
-        system_context: Optional context string injected as a system message
-            before the first user message (e.g. application IDs).
+        borrower_user: Verified borrower identity for current application facts.
+        application_id: The dashboard application, if one is selected.
     """
     from db.database import SessionLocal
 
@@ -173,6 +220,12 @@ async def run_agent_stream(
             "recursion_limit": 50,
         }
 
+        context = ""
+        application_answer = ""
+        if borrower_user is not None and application_id is not None:
+            context, application_answer = await _load_borrower_chat_context(
+                borrower_user, application_id, user_text
+            )
         full_response = ""
         safety_blocked = False
         safety_override_content = ""
@@ -183,6 +236,9 @@ async def run_agent_stream(
                 "user_id": user_id,
                 "user_email": user_email,
                 "user_name": user_name,
+                "application_id": application_id,
+                "application_context": context,
+                "application_answer": application_answer,
             },
             config=config,
             version="v2",
@@ -208,6 +264,11 @@ async def run_agent_stream(
                 if isinstance(output, AIMessage) and output.content and not full_response:
                     full_response = output.content
 
+            elif kind == "on_chain_end" and node == "agent" and application_answer:
+                output = event.get("data", {}).get("output")
+                if isinstance(output, dict) and output.get("messages"):
+                    full_response = output["messages"][-1].content
+
             elif kind == "on_chain_end" and node == "input_shield":
                 output = event.get("data", {}).get("output")
                 if isinstance(output, dict) and output.get("safety_blocked"):
@@ -221,15 +282,9 @@ async def run_agent_stream(
                 if isinstance(output, dict):
                     auth_msgs = output.get("messages", [])
                     if auth_msgs:
+                        full_response = getattr(auth_msgs[-1], "content", str(auth_msgs[-1]))
                         logger.info("Tool auth denied for session %s", session_id)
-                        await _audit(
-                            "tool_auth_denied",
-                            {
-                                "message": auth_msgs[-1].content
-                                if hasattr(auth_msgs[-1], "content")
-                                else str(auth_msgs[-1]),
-                            },
-                        )
+                        await _audit("tool_auth_denied", {"message": full_response})
 
             elif kind == "on_tool_end":
                 tool_output = event.get("data", {}).get("output")
@@ -284,27 +339,36 @@ async def run_agent_stream(
                 await _send({"type": "error", "content": "Invalid JSON"})
                 continue
 
-            if data.get("type") != "message" or not data.get("content"):
+            if not isinstance(data, dict) or data.get("type") != "message":
                 await _send({"type": "error", "content": "Expected {type: message, content: ...}"})
                 continue
 
-            user_text = data["content"]
+            user_text = data.get("content")
+            if not isinstance(user_text, str) or not user_text.strip():
+                await _send({"type": "error", "content": "Expected {type: message, content: ...}"})
+                continue
+            if user_role == "borrower" and re.search(
+                r"\b\d{3}-\d{2}-\d{4}\b|\b(?:ssn|social security(?: number)?)\b[^\d]{0,24}\d{9}\b",
+                user_text,
+                re.IGNORECASE,
+            ):
+                await _send(
+                    {
+                        "type": "error",
+                        "content": "Please contact your loan officer for a secure way to provide a Social Security number.",
+                    }
+                )
+                continue
 
             # Record inbound message metric
             chat_messages_total.labels(persona=persona, direction="inbound").inc()
 
-            # Inject system context once on the first message of the conversation
-            context_msgs: list = []
-            if system_context:
-                context_msgs = [HumanMessage(content=system_context)]
-                system_context = ""  # Only inject once
-
             if use_checkpointer:
-                input_messages = context_msgs + [HumanMessage(content=user_text)]
+                input_messages = [HumanMessage(content=user_text)]
             else:
-                messages_fallback.extend(context_msgs)
+                assert messages_fallback is not None
                 messages_fallback.append(HumanMessage(content=user_text))
-                input_messages = messages_fallback
+                input_messages = list(messages_fallback)
 
             # Race the agent against a disconnect sentinel.
             # If the client disconnects while the agent is streaming,
@@ -387,37 +451,166 @@ async def run_agent_stream(
         active_chat_sessions.labels(persona=persona).dec()
 
 
-async def _build_application_context(user: UserContext) -> str:
-    """Look up the user's applications and return a context string for the agent."""
+_HANDOFF_QUESTION = re.compile(
+    r"\b(?:mind|handoff|handed off|assigned|assignment|remember|recall|history|"
+    r"earlier|last time|what happened|who received)\b",
+    re.I,
+)
+
+
+def _is_application_workflow_question(question: str) -> bool:
+    """Limit deterministic replies to read-only workflow questions."""
+    if not re.match(
+        r"^\s*(?:please\s+)?(?:what|which|where|when|who|how|am|are|is|can|do|does|"
+        r"has|have|should|tell|show|recall|remember|check)\b",
+        question,
+        re.I,
+    ):
+        return False
+    if re.search(
+        r"\b(?:update|change|set|replace|upload|submit|save|acknowledge)\s+"
+        r"(?:my|the|this|application|a document)\b",
+        question,
+        re.I,
+    ) and not re.search(r"\b(?:before|ready to|can i|how (?:do|can|should) i)\b", question, re.I):
+        return False
+
+    return bool(
+        _HANDOFF_QUESTION.search(question)
+        or re.search(
+            r"\b(?:current stage|application stage|application status|loan status|"
+            r"status of (?:my|this|the) (?:application|loan)|"
+            r"stage (?:is|of) (?:my|this|the) (?:application|loan)|"
+            r"next steps?|(?:what|anything) (?:else )?(?:is )?(?:still )?missing|"
+            r"(?:fields|documents|paperwork)\b.{0,45}\b(?:missing|needed|required)|"
+            r"ready to submit|can i submit)\b",
+            question,
+            re.I,
+        )
+    )
+
+
+def _format_borrower_workflow_answer(
+    application_id: int,
+    stage: str,
+    intake: BorrowerIntakeResponse | None,
+    checklist: CompletenessResponse | None,
+    assignment_present: bool,
+    handoff_question: bool,
+    mind_note: str | None,
+) -> str:
+    """Render status directly from the scoped record without requiring model inference."""
+    stage_info = STAGE_INFO.get(stage)
+    stage_label = stage_info.label if stage_info else stage.replace("_", " ").title()
+    lines = [f"Application #{application_id} is currently at the {stage_label} stage."]
+    if handoff_question:
+        lines.append(mind_note or "I couldn't confirm a handoff in Mind.")
+    if assignment_present:
+        officer_name = intake.assigned_officer_name if intake else None
+        lines.append(
+            f"Your currently assigned loan officer is {officer_name}."
+            if officer_name
+            else "The application is assigned to a loan officer."
+        )
+    if intake is not None and intake.editable:
+        missing_fields = intake.missing_fields
+        missing_docs = (
+            [item.label for item in checklist.requirements if not item.is_provided]
+            if checklist is not None
+            else None
+        )
+        lines.append(
+            f"Missing intake fields: {', '.join(missing_fields)}."
+            if missing_fields
+            else "No required intake fields are missing."
+        )
+        if missing_docs is None:
+            lines.append("The current document checklist is unavailable.")
+        elif missing_docs:
+            lines.append(f"Missing required documents: {', '.join(missing_docs)}.")
+        else:
+            lines.append("All required documents are marked provided.")
+        if missing_fields or missing_docs:
+            lines.append(
+                "Next, complete the listed items in the borrower dashboard and save any form edits."
+            )
+        elif missing_docs is not None:
+            lines.append("Next, select a loan officer and click Submit for review.")
+    elif not assignment_present and stage_info:
+        lines.append(stage_info.next_step)
+    elif stage == "application":
+        lines.append("Your application was submitted for loan officer review.")
+    elif stage_info:
+        lines.append(stage_info.next_step)
+    return "\n\n".join(lines)
+
+
+async def _load_borrower_chat_context(
+    user: UserContext, application_id: int, question: str
+) -> tuple[str, str]:
+    """Read the current scoped application at the start of each chat turn."""
     from db.database import SessionLocal
 
-    from ..services.application import list_applications
+    from ..agents.mind_integration import recall_borrower_handoff
+    from ..services.completeness import check_completeness
+    from .borrower_workflow import _load, _snapshot
 
-    try:
-        async with SessionLocal() as session:
-            apps, total = await list_applications(session, user, limit=5)
-    except Exception:
-        logger.warning("Failed to load application context for %s", user.user_id)
-        return ""
+    workflow_question = _is_application_workflow_question(question)
+    handoff_question = workflow_question and bool(_HANDOFF_QUESTION.search(question))
+    async with SessionLocal() as session:
+        app = await _load(session, user, application_id)
+        stage = app.stage.value
+        checklist = await check_completeness(session, user, application_id)
+        intake = None
+        try:
+            intake = await _snapshot(session, app, user)
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+        mind_note = (
+            await recall_borrower_handoff(session, user, application_id)
+            if handoff_question
+            else None
+        )
+        answer = (
+            _format_borrower_workflow_answer(
+                application_id,
+                stage,
+                intake,
+                checklist,
+                bool(app.assigned_to),
+                handoff_question,
+                mind_note,
+            )
+            if workflow_question
+            else ""
+        )
+        facts = {
+            "application_id": application_id,
+            "stage": stage,
+            "missing_intake_fields": intake.missing_fields if intake else None,
+            "assigned_loan_officer": intake.assigned_officer_name if intake else None,
+            "documents": [
+                {
+                    "requirement": item.label,
+                    "provided": item.is_provided,
+                    "status": item.status.value if item.status else None,
+                }
+                for item in checklist.requirements
+            ]
+            if checklist is not None
+            else None,
+        }
 
-    if not apps:
-        return ""
-
-    # Only borrowers need dynamic app-ID injection; LOs/UWs/CEOs specify IDs themselves
-    if user.role != UserRole.BORROWER:
-        return ""
-
-    primary = apps[0]
-    stage = primary.stage.value.replace("_", " ").title()
-    loan = f"${primary.loan_amount:,.0f}" if primary.loan_amount else "amount not set"
-    addr = primary.property_address or "no address"
-
-    return (
-        f"[System context] The user's primary application is #{primary.id} "
-        f"({stage}, {loan}, {addr}). "
-        f"Use application_id={primary.id} for all tool calls. "
-        "Do NOT ask the user for their application ID."
+    context = (
+        "Use the selected application ID for all application-specific actions. "
+        "Use these current saved facts when discussing the application. A missing "
+        "field list of null means intake details are unavailable. A provided "
+        "document may still be processing or awaiting staff acceptance. "
+        "Use saved facts and native tools for current status and requirements.\n"
+        + json.dumps(facts)
     )
+    return context, answer
 
 
 def create_authenticated_chat_router(
@@ -466,7 +659,7 @@ def create_authenticated_chat_router(
             await ws.close()
             return
 
-        # Per-app threads for roles that manage multiple applications
+        # Scope a borrower thread to the application currently on the dashboard.
         app_id_param = ws.query_params.get("app_id")
         app_id: int | None = None
         if app_id_param:
@@ -476,15 +669,24 @@ def create_authenticated_chat_router(
                 await ws.send_json({"type": "error", "content": "Invalid app_id parameter."})
                 await ws.close(code=4000)
                 return
+        if role == UserRole.BORROWER and app_id is not None:
+            from db.database import SessionLocal
+
+            from ..services.application import get_application
+
+            async with SessionLocal() as session:
+                app = await get_application(session, user, app_id)
+            if app is None:
+                await ws.send_json({"type": "error", "content": "Application unavailable."})
+                await ws.close(code=4003)
+                return
+
         thread_id = ConversationService.get_thread_id(user.user_id, agent_name, app_id)
         ConversationService.verify_thread_ownership(thread_id, user.user_id)
         session_id = str(uuid.uuid4())
 
         # Always use checkpointer when available; fallback to local list
         messages_fallback: list | None = [] if not use_checkpointer else None
-
-        # Build application context for authenticated agents
-        system_context = await _build_application_context(user)
 
         await run_agent_stream(
             ws,
@@ -498,7 +700,8 @@ def create_authenticated_chat_router(
             use_checkpointer=use_checkpointer,
             messages_fallback=messages_fallback,
             pii_mask=getattr(user.data_scope, "pii_mask", False),
-            system_context=system_context,
+            borrower_user=user if role == UserRole.BORROWER else None,
+            application_id=app_id,
         )
 
     @router.get(
@@ -513,7 +716,7 @@ def create_authenticated_chat_router(
         """Return prior conversation messages for the authenticated user.
 
         Used by the frontend to render chat history when the chat window opens.
-        Pass app_id for per-application conversation threads (LO/UW).
+        Pass app_id for a per-application conversation thread.
         """
         service = get_conversation_service()
         thread_id = ConversationService.get_thread_id(user.user_id, agent_name, app_id)
@@ -533,7 +736,7 @@ def create_authenticated_chat_router(
         """Clear conversation history for the authenticated user.
 
         Deletes checkpoint data so the next session starts fresh.
-        Pass app_id for per-application conversation threads (LO/UW).
+        Pass app_id for a per-application conversation thread.
         """
         service = get_conversation_service()
         thread_id = ConversationService.get_thread_id(user.user_id, agent_name, app_id)

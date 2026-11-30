@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 
-class ComplianceStatus(str, enum.Enum):
+class ComplianceStatus(enum.StrEnum):
     """Severity-ordered compliance check status."""
 
     PASS = "PASS"

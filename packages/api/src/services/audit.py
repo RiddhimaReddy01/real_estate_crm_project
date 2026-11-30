@@ -118,44 +118,57 @@ async def verify_audit_chain(session: AsyncSession) -> dict:
     """Verify the integrity of the audit event hash chain.
 
     Walks all events in ID order, recomputes each expected prev_hash,
-    and compares against the stored value.
+    and compares against the stored value. Streams in batches to avoid OOM
+    on large audit tables -- only the previous event's fields are retained.
 
     Returns:
         {"status": "OK", "events_checked": N} on success, or
         {"status": "TAMPERED", "first_break_id": id, "events_checked": N}
         if a mismatch is found.
     """
-    stmt = select(AuditEvent).order_by(AuditEvent.id.asc())
-    result = await session.execute(stmt)
-    events = list(result.scalars().all())
+    _BATCH = 1_000
+    checked = 0
+    # Tuple of hash inputs from the previous event; None before the first event.
+    prev_fields: tuple | None = None
+    offset = 0
 
-    if not events:
-        return {"status": "OK", "events_checked": 0}
+    while True:
+        stmt = select(AuditEvent).order_by(AuditEvent.id.asc()).offset(offset).limit(_BATCH)
+        result = await session.execute(stmt)
+        batch = result.scalars().all()
+        if not batch:
+            break
 
-    for i, event in enumerate(events):
-        if i == 0:
-            expected = "genesis"
-        else:
-            prev = events[i - 1]
-            expected = _compute_hash(
-                prev.id,
-                str(prev.timestamp),
-                prev.event_type,
-                prev.user_id,
-                prev.user_role,
-                prev.application_id,
-                prev.session_id,
-                prev.event_data,
+        for event in batch:
+            if checked == 0 and prev_fields is None:
+                expected = "genesis"
+            else:
+                expected = _compute_hash(*prev_fields)  # type: ignore[arg-type]
+
+            if event.prev_hash != expected:
+                return {
+                    "status": "TAMPERED",
+                    "first_break_id": event.id,
+                    "events_checked": checked + 1,
+                }
+
+            prev_fields = (
+                event.id,
+                str(event.timestamp),
+                event.event_type,
+                event.user_id,
+                event.user_role,
+                event.application_id,
+                event.session_id,
+                event.event_data,
             )
+            checked += 1
 
-        if event.prev_hash != expected:
-            return {
-                "status": "TAMPERED",
-                "first_break_id": event.id,
-                "events_checked": i + 1,
-            }
+        offset += _BATCH
+        if len(batch) < _BATCH:
+            break
 
-    return {"status": "OK", "events_checked": len(events)}
+    return {"status": "OK", "events_checked": checked}
 
 
 async def get_audit_chain_length(session: AsyncSession) -> int:
@@ -195,7 +208,7 @@ async def get_events_by_application(
     stmt = (
         select(AuditEvent)
         .where(AuditEvent.application_id == application_id)
-        .order_by(AuditEvent.timestamp.asc())
+        .order_by(AuditEvent.timestamp.asc(), AuditEvent.id.asc())
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
@@ -228,24 +241,108 @@ async def get_events_by_decision(
     return list(result.scalars().all())
 
 
+# Loan milestones that advance or document processing for a specific application.
+WORKFLOW_EVENT_TYPES = frozenset(
+    {
+        "adverse_action_notice",
+        "application_created",
+        "application_handoff",
+        "application_started",
+        "application_submitted",
+        "cd_generated",
+        "co_borrower_added",
+        "co_borrower_removed",
+        "communication_sent",
+        "compliance_check",
+        "condition_added",
+        "condition_cleared",
+        "condition_issued",
+        "condition_response",
+        "condition_returned",
+        "condition_review_started",
+        "condition_waived",
+        "credit_pull",
+        "credit_pulled",
+        "decision",
+        "decision_created",
+        "decision_made",
+        "disclosure_acknowledged",
+        "document_extracted",
+        "document_extraction_complete",
+        "document_extraction_failed",
+        "document_flagged_for_resubmission",
+        "document_request",
+        "document_status_changed",
+        "document_uploaded",
+        "le_generated",
+        "override",
+        "prequalification_issued",
+        "prequalification_reviewed",
+        "prequalification_superseded",
+        "stage_transition",
+        "status_changed",
+    }
+)
+
+
+def _search_filters(days: int | None, application_id: int | None, workflow: bool | None):
+    filters = []
+    if days is not None:
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        filters.append(AuditEvent.timestamp >= cutoff)
+
+    if application_id is not None:
+        filters.append(AuditEvent.application_id == application_id)
+    if workflow is not None:
+        is_workflow = AuditEvent.application_id.isnot(None) & AuditEvent.event_type.in_(
+            sorted(WORKFLOW_EVENT_TYPES)
+        )
+        filters.append(is_workflow if workflow else ~is_workflow)
+    return filters
+
+
+async def list_event_types(
+    session: AsyncSession,
+    *,
+    days: int | None,
+    application_id: int | None,
+    workflow: bool | None,
+) -> list[str]:
+    """List event types across matching pages before the event type filter."""
+    stmt = (
+        select(AuditEvent.event_type)
+        .where(*_search_filters(days, application_id, workflow))
+        .distinct()
+        .order_by(AuditEvent.event_type)
+    )
+    return list((await session.scalars(stmt)).all())
+
+
 async def search_events(
     session: AsyncSession,
     *,
     days: int | None = None,
     event_type: str | None = None,
     limit: int = 500,
+    offset: int = 0,
+    application_id: int | None = None,
+    workflow: bool | None = None,
+    sort_by: str = "timestamp",
+    sort_dir: str = "desc",
 ) -> list[AuditEvent]:
     """Search audit events by time range and/or event type."""
-    stmt = select(AuditEvent)
-
-    if days is not None:
-        cutoff = datetime.now(UTC) - timedelta(days=days)
-        stmt = stmt.where(AuditEvent.timestamp >= cutoff)
-
+    stmt = select(AuditEvent).where(*_search_filters(days, application_id, workflow))
     if event_type is not None:
         stmt = stmt.where(AuditEvent.event_type == event_type)
 
-    stmt = stmt.order_by(AuditEvent.timestamp.desc(), AuditEvent.id.desc()).limit(limit)
+    column = {
+        "timestamp": AuditEvent.timestamp,
+        "event_type": AuditEvent.event_type,
+        "user_id": AuditEvent.user_id,
+    }[sort_by]
+    order = column.asc() if sort_dir == "asc" else column.desc()
+    tie_break = AuditEvent.id.asc() if sort_dir == "asc" else AuditEvent.id.desc()
+    stmt = stmt.order_by(order.nulls_last(), tie_break).offset(offset).limit(limit)
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
@@ -328,7 +425,9 @@ async def export_events(
     fmt: str = "json",
     application_id: int | None = None,
     days: int | None = None,
-    limit: int = 10_000,
+    limit: int = 1_000,
+    event_type: str | None = None,
+    workflow: bool | None = None,
     pii_mask: bool = False,
 ) -> tuple[str, str]:
     """Export audit events as JSON or CSV.
@@ -339,17 +438,15 @@ async def export_events(
     """
     from ..middleware.pii import _mask_pii_recursive
 
-    stmt = select(AuditEvent)
-
-    if application_id is not None:
-        stmt = stmt.where(AuditEvent.application_id == application_id)
-    if days is not None:
-        cutoff = datetime.now(UTC) - timedelta(days=days)
-        stmt = stmt.where(AuditEvent.timestamp >= cutoff)
-
-    stmt = stmt.order_by(AuditEvent.timestamp.asc()).limit(limit)
-    result = await session.execute(stmt)
-    events = list(result.scalars().all())
+    events = await search_events(
+        session,
+        days=days,
+        event_type=event_type,
+        limit=limit,
+        application_id=application_id,
+        workflow=workflow,
+        sort_dir="asc",
+    )
 
     rows = [_event_to_export_row(e) for e in events]
 

@@ -26,13 +26,13 @@ from sqlalchemy import select
 from ..inference.client import get_completion
 from ..services.audit import write_audit_event
 from .compliance.hmda import route_extraction_demographics
+from .document import read_document_file
 from .extraction_prompts import (
     HMDA_DEMOGRAPHIC_KEYWORDS,
     build_extraction_prompt,
     build_image_extraction_prompt,
 )
 from .freshness import check_freshness
-from .storage import get_storage_service
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +90,7 @@ class ExtractionService:
                 application_id = doc.application_id
                 content_type = self._guess_content_type(file_path)
 
-                # Download from S3
-                storage = get_storage_service()
-                file_data = await storage.download_file(file_path)
+                file_data = await read_document_file(session, doc)
 
                 # Run extraction based on content type
                 if content_type == "application/pdf":

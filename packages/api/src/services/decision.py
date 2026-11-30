@@ -5,6 +5,7 @@ Handles rendering decisions (approve/deny/suspend), comparing with AI
 recommendations, and querying decision history.
 """
 
+import asyncio
 import logging
 
 from db import AuditEvent, Decision
@@ -13,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..schemas.auth import UserContext
+from ..services import email as _email
 from ..services.application import get_application
 from ..services.audit import write_audit_event
 from ..services.condition import get_outstanding_count
@@ -280,6 +282,7 @@ async def render_decision(
     credit_score_source: str | None = None,
     contributing_factors: str | None = None,
     override_rationale: str | None = None,
+    record_handoff: bool = False,
 ) -> dict | None:
     """Render an underwriting decision on an application.
 
@@ -344,6 +347,37 @@ async def render_decision(
         },
     )
 
+    if record_handoff and new_stage in {
+        ApplicationStage.CONDITIONAL_APPROVAL,
+        ApplicationStage.CLEAR_TO_CLOSE,
+    }:
+        primary = next(
+            (link.borrower for link in app.application_borrowers if link.is_primary), None
+        )
+        recipient = f"{primary.first_name} {primary.last_name}".strip() if primary else "Borrower"
+        await write_audit_event(
+            session,
+            event_type="stage_transition",
+            user_id=user.user_id,
+            user_role=user.role.value,
+            application_id=application_id,
+            event_data={"from_stage": resolved["current_stage"].value, "to_stage": new_stage.value},
+        )
+        await write_audit_event(
+            session,
+            event_type="application_handoff",
+            user_id=user.user_id,
+            user_role=user.role.value,
+            application_id=application_id,
+            event_data={
+                "action": "return_to_borrower",
+                "from_role": user.role.value,
+                "from_name": user.name,
+                "to_role": "borrower",
+                "to_name": recipient,
+            },
+        )
+
     # Write override audit event if AI disagrees
     if ai_agreement is False:
         is_high_risk = (
@@ -366,6 +400,10 @@ async def render_decision(
 
     await session.commit()
     await session.refresh(decision_record)
+
+    asyncio.create_task(
+        _email.notify_decision_rendered(application_id, decision_type.value, denial_reasons)
+    )
 
     return {
         "id": decision_record.id,

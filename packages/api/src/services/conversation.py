@@ -210,6 +210,12 @@ class ConversationService:
                 else:
                     continue  # skip tool, system, and function messages
                 content = getattr(msg, "content", str(msg))
+                if (
+                    role == "user"
+                    and isinstance(content, str)
+                    and content.startswith("[System context]")
+                ):
+                    continue
                 if content and role == "assistant":
                     # Clean LLM artifacts that were stored raw in checkpoints
                     content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL)

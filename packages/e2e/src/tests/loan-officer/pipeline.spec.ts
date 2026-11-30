@@ -16,10 +16,10 @@ test.describe("Loan Officer Pipeline", () => {
     });
 
     test("should display four metric cards", async ({ page }) => {
-        await expect(page.getByText("Active Loans")).toBeVisible();
-        await expect(page.getByText("In Underwriting")).toBeVisible();
-        await expect(page.getByText("Critical Urgency")).toBeVisible();
-        await expect(page.getByText("Avg Days in Stage")).toBeVisible();
+        await expect(page.getByText("Active Loans", { exact: true })).toBeVisible();
+        await expect(page.getByText("In Underwriting", { exact: true })).toBeVisible();
+        await expect(page.getByText("Critical Urgency", { exact: true })).toBeVisible();
+        await expect(page.getByText("Avg Days in Stage", { exact: true })).toBeVisible();
     });
 
     test("should display pipeline table with application rows", async () => {

@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useLocation } from '@tanstack/react-router';
 import { MessageSquare, Send, Loader2, X, Trash2 } from 'lucide-react';
 import { useChat } from '@/hooks/use-chat';
+import { useBorrowerDashboardApplication } from '@/hooks/use-applications';
 import { useAuth } from '@/contexts/auth-context';
 import { ChatBubble } from '@/components/atoms/chat-bubble/chat-bubble';
 import { cn } from '@/lib/utils';
@@ -39,8 +40,16 @@ const ROLE_WELCOME: Record<string, { heading: string; subtext: string }> = {
 const DEFAULT_WELCOME = { heading: _heading, subtext: 'Ask me anything.' };
 
 export function ChatSidebar() {
+    const { user } = useAuth();
+    const pathAppId = useCurrentAppId();
+    const { application, applicationsQuery } = useBorrowerDashboardApplication(user?.role === 'borrower');
+    if (!user || (user.role === 'borrower' && applicationsQuery.isPending)) return null;
+    const appId = user.role === 'borrower' ? application?.id.toString() : pathAppId;
+    return <ScopedChatSidebar key={`${user.user_id}:${appId ?? ''}`} appId={appId} />;
+}
+
+function ScopedChatSidebar({ appId }: { appId?: string }) {
     const { chatPath, historyPath, user, token } = useAuth();
-    const appId = useCurrentAppId();
     const wsOptions = useMemo(
         () => user ? { token: token ?? undefined, devUserId: user.user_id, devEmail: user.email, devName: user.name, appId } : undefined,
         [user, token, appId],
@@ -174,7 +183,7 @@ export function ChatSidebar() {
                 })()}
 
                 {messages.map((msg) => (
-                    <ChatBubble key={msg.id} message={msg} />
+                    <ChatBubble key={msg.id} message={msg} linkCeoLoans={user?.role === 'ceo'} />
                 ))}
 
             </div>

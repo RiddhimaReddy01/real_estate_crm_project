@@ -26,12 +26,14 @@ class PipelineSummary(BaseModel):
     """Pipeline health metrics: volume, stage distribution, turn times."""
 
     total_applications: int
+    active_applications: int
     by_stage: list[StageCount]
     pull_through_rate: float = Field(
-        ..., description="Percentage of applications reaching closed stage"
+        ..., description="Share of applications created in the reporting window that are now closed"
     )
     avg_days_to_close: float | None = Field(
-        None, description="Average days from creation to closed stage"
+        None,
+        description="Average days from creation to recorded closing for loans closed in the reporting window",
     )
     turn_times: list[StageTurnTime]
     time_range_days: int

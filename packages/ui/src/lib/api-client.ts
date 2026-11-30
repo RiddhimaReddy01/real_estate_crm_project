@@ -22,7 +22,7 @@ export function setAuthHeaderProvider(fn: () => Record<string, string>): void {
     _getHeaders = fn;
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit): Promise<Response> {
     const headers = new Headers(init?.headers);
     const authHeaders = _getHeaders();
     for (const [k, v] of Object.entries(authHeaders)) {
@@ -44,9 +44,17 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
         throw new ApiError(response.status, body as { type?: string; title?: string; detail?: string; request_id?: string });
     }
 
-    if (response.status === 204) return undefined as T;
+    return response;
+}
 
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await request(path, init);
+    if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+}
+
+export async function apiGetBlob(path: string, init?: RequestInit): Promise<Blob> {
+    return (await request(path, init)).blob();
 }
 
 export function apiGet<T>(path: string): Promise<T> {

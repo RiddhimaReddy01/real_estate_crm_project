@@ -17,6 +17,7 @@ class ApplicationStage(str, enum.Enum):
     UNDERWRITING = "underwriting"
     CONDITIONAL_APPROVAL = "conditional_approval"
     CLEAR_TO_CLOSE = "clear_to_close"
+    SIGNED = "signed"
     CLOSED = "closed"
     DENIED = "denied"
     WITHDRAWN = "withdrawn"
@@ -41,7 +42,8 @@ class ApplicationStage(str, enum.Enum):
             cls.CONDITIONAL_APPROVAL: frozenset(
                 {cls.CLEAR_TO_CLOSE, cls.DENIED, cls.WITHDRAWN}
             ),
-            cls.CLEAR_TO_CLOSE: frozenset({cls.CLOSED, cls.WITHDRAWN}),
+            cls.CLEAR_TO_CLOSE: frozenset({cls.SIGNED, cls.WITHDRAWN}),
+            cls.SIGNED: frozenset({cls.CLOSED, cls.WITHDRAWN}),
             cls.CLOSED: frozenset(),
             cls.DENIED: frozenset(),
             cls.WITHDRAWN: frozenset(),

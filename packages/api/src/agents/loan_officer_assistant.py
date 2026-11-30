@@ -27,30 +27,32 @@ from .loan_officer_tools import (
     lo_submit_to_underwriting,
     lo_underwriting_readiness,
 )
+from .mind_integration import get_mind_tools
 from .tools import affordability_calc, product_info
 
 
 def build_graph(config: dict[str, Any], checkpointer=None):
     """Build a routed LangGraph graph for the loan officer assistant."""
+    native_tools = [
+        product_info,
+        affordability_calc,
+        lo_pipeline_summary,
+        lo_application_detail,
+        lo_document_review,
+        lo_document_quality,
+        lo_completeness_check,
+        lo_mark_resubmission,
+        lo_underwriting_readiness,
+        lo_submit_to_underwriting,
+        lo_draft_communication,
+        lo_send_communication,
+        lo_pull_credit,
+        lo_prequalification_check,
+        lo_issue_prequalification,
+        kb_search,
+    ]
     return build_agent_graph(
         config,
-        [
-            product_info,
-            affordability_calc,
-            lo_pipeline_summary,
-            lo_application_detail,
-            lo_document_review,
-            lo_document_quality,
-            lo_completeness_check,
-            lo_mark_resubmission,
-            lo_underwriting_readiness,
-            lo_submit_to_underwriting,
-            lo_draft_communication,
-            lo_send_communication,
-            lo_pull_credit,
-            lo_prequalification_check,
-            lo_issue_prequalification,
-            kb_search,
-        ],
+        native_tools + get_mind_tools(),
         checkpointer=checkpointer,
     )

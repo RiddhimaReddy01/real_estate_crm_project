@@ -47,6 +47,7 @@ const ACTIVE_STAGES = new Set<ApplicationStage>([
     'underwriting',
     'conditional_approval',
     'clear_to_close',
+    'signed',
 ]);
 
 // -- Sub-components -----------------------------------------------------------
@@ -139,6 +140,7 @@ const FILTER_STAGES: { value: ApplicationStage | ''; label: string }[] = [
     { value: 'underwriting', label: 'Underwriting' },
     { value: 'conditional_approval', label: 'Decision' },
     { value: 'clear_to_close', label: 'Clear to Close' },
+    { value: 'signed', label: 'Signed' },
     { value: 'closed', label: 'Closed' },
 ];
 
@@ -149,7 +151,7 @@ type SortDir = 'asc' | 'desc';
 
 const STAGE_ORDER: Record<string, number> = {
     inquiry: 0, prequalification: 1, application: 2, processing: 3,
-    underwriting: 4, conditional_approval: 5, clear_to_close: 6, closed: 7, denied: 8,
+    underwriting: 4, conditional_approval: 5, clear_to_close: 6, signed: 7, closed: 8, denied: 9,
 };
 
 function comparePipelineApps(a: ApplicationResponse, b: ApplicationResponse, key: SortKey, dir: SortDir): number {

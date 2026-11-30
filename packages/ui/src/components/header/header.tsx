@@ -10,11 +10,11 @@ import { cn } from '@/lib/utils';
 import { COMPANY_NAME } from '@/lib/company';
 
 const ROLE_BADGE_STYLES: Record<UserRole, string> = {
-    prospect: 'bg-slate-100 text-slate-700',
-    borrower: 'bg-emerald-100 text-emerald-700',
-    loan_officer: 'bg-purple-100 text-purple-700',
-    underwriter: 'bg-orange-100 text-orange-700',
-    ceo: 'bg-[#1e3a5f]/10 text-[#1e3a5f]',
+    prospect: 'bg-accent/10 text-accent',
+    borrower: 'bg-accent/10 text-accent',
+    loan_officer: 'bg-primary/10 text-primary',
+    underwriter: 'bg-primary/10 text-primary',
+    ceo: 'bg-primary/10 text-primary',
 };
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -41,7 +41,7 @@ export function Header() {
                 {/* Logo + Brand */}
                 <Link to="/" className="flex items-center gap-2">
                     <Logo />
-                    <span className="font-display text-base font-bold text-[#1e3a5f] dark:text-foreground">
+                    <span className="font-display text-lg font-bold text-[#1e3a5f] dark:text-foreground">
                         {COMPANY_NAME}
                     </span>
                 </Link>

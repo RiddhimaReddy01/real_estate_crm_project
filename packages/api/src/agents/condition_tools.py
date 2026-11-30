@@ -10,6 +10,7 @@ Design note -- session-per-tool-call:
     for rationale.
 """
 
+import asyncio
 from datetime import datetime
 from typing import Annotated
 
@@ -18,6 +19,7 @@ from db.enums import ConditionSeverity
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
+from ..services import email as _email
 from ..services.condition import (
     clear_condition,
     get_condition_summary,
@@ -83,6 +85,12 @@ async def uw_issue_condition(
         return f"Application #{application_id} not found or you don't have access to it."
     if "error" in result:
         return result["error"]
+
+    asyncio.create_task(
+        _email.notify_condition_issued(
+            application_id, description, result["severity"], result.get("due_date")
+        )
+    )
 
     due_str = f" (due: {result['due_date'][:10]})" if result.get("due_date") else ""
     return (

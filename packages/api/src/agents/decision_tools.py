@@ -10,6 +10,7 @@ Design note -- session-per-tool-call:
     for rationale.
 """
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -29,9 +30,16 @@ from ..services.condition import get_outstanding_count
 from ..services.decision import check_compliance_gate, propose_decision, render_decision
 from ..services.rate_lock import get_rate_lock_status
 from .disclosure_tools import generate_cd_text, generate_le_text, get_primary_borrower_name
+from .mind_integration import create_task as _mind_create_task
+from .mind_integration import remember as _mind_remember
 from .shared import format_enum_label, user_context_from_state
 
 logger = logging.getLogger(__name__)
+
+# In-process proposal store. InjectedState snapshots are read-only from a
+# tool's perspective (mutations don't write back to the LangGraph state store),
+# so we keep proposals here instead.
+_proposals: dict[str, dict] = {}
 
 
 def _user_context_from_state(state: dict):
@@ -204,20 +212,19 @@ async def uw_render_decision(
             if "error" in result:
                 return result["error"]
 
-            # Generate proposal_id and store in state
+            # Generate proposal_id and store in module-level dict
             proposal_id_generated = str(uuid.uuid4())
-
-            # Store proposal in state
-            if state is not None:
-                if "decision_proposals" not in state:
-                    state["decision_proposals"] = {}
-                state["decision_proposals"][proposal_id_generated] = {
-                    "application_id": application_id,
-                    "decision": decision_lower,
-                    "rationale": rationale,
-                    "denial_reasons": denial_reasons,
-                    "override_rationale": override_rationale,
-                }
+            _proposals[proposal_id_generated] = {
+                "application_id": application_id,
+                "decision": decision_lower,
+                "rationale": rationale,
+                "denial_reasons": denial_reasons,
+                "override_rationale": override_rationale,
+            }
+            # Also write to MIND tasks for cross-worker visibility
+            asyncio.create_task(
+                _mind_create_task(proposal_id_generated, _proposals[proposal_id_generated])
+            )
 
             # Add proposal_id to result for output
             result["proposal_id"] = proposal_id_generated
@@ -232,14 +239,8 @@ async def uw_render_decision(
                 "a proposal, then call again with confirmed=true and the proposal_id."
             )
 
-        # Validate proposal_id exists in state
-        if state is None or "decision_proposals" not in state:
-            return (
-                f"ERROR: No proposals found in agent state. The proposal_id '{proposal_id}' "
-                "is invalid or has expired. Please start over with confirmed=false."
-            )
-
-        proposal = state["decision_proposals"].get(proposal_id)
+        # Validate proposal_id exists in module-level store
+        proposal = _proposals.get(proposal_id)
         if proposal is None:
             return (
                 f"ERROR: proposal_id '{proposal_id}' not found in agent state. "
@@ -275,15 +276,20 @@ async def uw_render_decision(
             override_rationale=override_rationale,
         )
 
-        # Clear the proposal from state after successful confirmation
-        if state is not None and "decision_proposals" in state:
-            state["decision_proposals"].pop(proposal_id, None)
+        # Clear the proposal after successful confirmation
+        _proposals.pop(proposal_id, None)
 
     if result is None:
         return f"Application #{application_id} not found or you don't have access to it."
     if "error" in result:
         return result["error"]
 
+    asyncio.create_task(
+        _mind_remember(
+            f"Application #{application_id} decision rendered: {decision_lower}. {rationale}",
+            tags=["decision", decision_lower, str(application_id)],
+        )
+    )
     return _format_confirmed(result, rationale)
 
 

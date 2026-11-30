@@ -1,18 +1,27 @@
 // This project was developed with assistance from AI tools.
 
 import { useQuery } from '@tanstack/react-query';
-import { fetchAuditEvents, fetchAuditEventsFiltered } from '@/services/audit';
+import {
+    fetchApplicationAudit,
+    fetchAuditEventsFiltered,
+    type AuditSearchParams,
+} from '@/services/audit';
 
 export function useAuditEvents(limit: number) {
+    return useAuditEventsFiltered({ limit, workflow: true });
+}
+
+export function useAuditEventsFiltered(params: AuditSearchParams) {
     return useQuery({
-        queryKey: ['audit', 'events', limit],
-        queryFn: () => fetchAuditEvents(limit),
+        queryKey: ['audit', 'events', params],
+        queryFn: () => fetchAuditEventsFiltered(params),
     });
 }
 
-export function useAuditEventsFiltered(days: number, eventType: string, limit: number) {
+export function useApplicationAudit(applicationId: number) {
     return useQuery({
-        queryKey: ['audit', 'events', 'filtered', days, eventType, limit],
-        queryFn: () => fetchAuditEventsFiltered({ days, eventType: eventType || undefined, limit }),
+        queryKey: ['audit', 'application', applicationId],
+        queryFn: () => fetchApplicationAudit(applicationId),
+        enabled: Number.isSafeInteger(applicationId) && applicationId > 0,
     });
 }

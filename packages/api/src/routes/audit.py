@@ -5,6 +5,8 @@ Consolidates all audit endpoints (previously split between admin and analytics).
 CEO and Admin can query; CEO, Admin, and Underwriter can export.
 """
 
+from typing import Literal
+
 from db import get_db
 from db.enums import UserRole
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,11 +24,13 @@ from ..schemas.audit import (
     DecisionTraceResponse,
 )
 from ..services.audit import (
+    WORKFLOW_EVENT_TYPES,
     export_events,
     get_decision_trace,
     get_events_by_application,
     get_events_by_decision,
     get_events_by_session,
+    list_event_types,
     search_events,
     verify_audit_chain,
     write_audit_event,
@@ -45,6 +49,7 @@ def _to_item(evt) -> AuditEventItem:
         application_id=evt.application_id,
         decision_id=evt.decision_id,
         event_data=evt.event_data,
+        is_workflow=evt.application_id is not None and evt.event_type in WORKFLOW_EVENT_TYPES,
     )
 
 
@@ -131,14 +136,37 @@ async def decision_trace(
 async def audit_search(
     days: int | None = Query(default=None, ge=1, le=365, description="Time range in days"),
     event_type: str | None = Query(default=None, description="Filter by event type"),
-    limit: int = Query(default=500, ge=1, le=5000, description="Max events to return"),
+    limit: int = Query(default=500, ge=1, le=1000, description="Max events to return"),
+    offset: int = Query(default=0, ge=0, description="Number of matching events to skip"),
+    application_id: int | None = Query(default=None, ge=1),
+    workflow: bool | None = None,
+    include_event_types: bool = False,
+    sort_by: Literal["timestamp", "event_type", "user_id"] = "timestamp",
+    sort_dir: Literal["asc", "desc"] = "desc",
     session: AsyncSession = Depends(get_db),
 ) -> AuditSearchResponse:
-    """Search audit events by time range and/or event type (S-5-F13-03)."""
-    events = await search_events(session, days=days, event_type=event_type, limit=limit)
+    """Search audit events by time range, event type, application, or activity category."""
+    events = await search_events(
+        session,
+        days=days,
+        event_type=event_type,
+        limit=limit + 1,
+        offset=offset,
+        application_id=application_id,
+        workflow=workflow,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+    event_types = (
+        await list_event_types(session, days=days, application_id=application_id, workflow=workflow)
+        if include_event_types
+        else []
+    )
     return AuditSearchResponse(
-        count=len(events),
-        events=[_to_item(e) for e in events],
+        count=min(len(events), limit),
+        has_more=len(events) > limit,
+        event_types=event_types,
+        events=[_to_item(e) for e in events[:limit]],
     )
 
 
@@ -169,7 +197,9 @@ async def audit_export(
     fmt: str = Query(default="json", pattern="^(json|csv)$", description="Export format"),
     application_id: int | None = Query(default=None, description="Filter by application"),
     days: int | None = Query(default=None, ge=1, le=365, description="Time range in days"),
-    limit: int = Query(default=10_000, ge=1, le=50_000, description="Max events"),
+    limit: int = Query(default=1_000, ge=1, le=5_000, description="Max events"),
+    event_type: str | None = None,
+    workflow: bool | None = None,
     session: AsyncSession = Depends(get_db),
 ) -> Response:
     """Export audit trail as CSV or JSON (S-5-F15-07).
@@ -184,6 +214,8 @@ async def audit_export(
         application_id=application_id,
         days=days,
         limit=limit,
+        event_type=event_type,
+        workflow=workflow,
         pii_mask=pii_mask,
     )
 
@@ -198,6 +230,8 @@ async def audit_export(
             "format": fmt,
             "application_id": application_id,
             "days": days,
+            "event_type": event_type,
+            "workflow": workflow,
         },
     )
     await session.commit()

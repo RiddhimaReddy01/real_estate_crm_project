@@ -47,6 +47,15 @@ export const ApplicationResponseSchema = z.object({
     updated_at: z.string(),
     borrowers: z.array(BorrowerSummarySchema).optional().default([]),
     urgency: UrgencyIndicatorSchema,
+    oversight: z.object({
+        assigned_underwriter: z.string().nullable(),
+        stage_entered_at: z.string().nullable(),
+        days_in_stage: z.number().nullable(),
+        last_milestone: z.string().nullable(),
+        last_milestone_at: z.string().nullable(),
+        open_conditions: z.number(),
+        overdue_conditions: z.number(),
+    }).nullable().optional(),
     prequalification: PrequalificationSummarySchema.nullable().optional(),
 });
 

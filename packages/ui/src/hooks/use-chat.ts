@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { apiGet, apiDelete } from '@/lib/api-client';
-import { connectChat, type WsMessage, type ChatWs, type ConnectChatOptions } from '@/lib/ws';
+import { connectChat, fetchWsTicket, type WsMessage, type ChatWs, type ConnectChatOptions } from '@/lib/ws';
 
 /** crypto.randomUUID() requires a secure context (HTTPS). Fall back for plain HTTP. */
 function uuid(): string {
@@ -68,7 +68,7 @@ export function useChat({ path, historyPath, wsOptions }: UseChatOptions) {
         }
     }, [historyPath, wsOptions?.appId]);
 
-    const connect = useCallback(() => {
+    const connect = useCallback(async () => {
         // Detect if options changed (reconnect scenario)
         const optionsKey = JSON.stringify(wsOptions ?? {});
         const optionsChanged = optionsKey !== prevOptionsRef.current;
@@ -89,6 +89,16 @@ export function useChat({ path, historyPath, wsOptions }: UseChatOptions) {
         }
 
         setConnectionError(null);
+
+        let effectiveOptions: ConnectChatOptions | undefined = wsOptions;
+        if (wsOptions?.token) {
+            try {
+                const ticket = await fetchWsTicket();
+                effectiveOptions = { ...wsOptions, token: undefined, ticket };
+            } catch {
+                // fall back to token in URL on ticket fetch failure
+            }
+        }
 
         const ws = connectChat(
             path,
@@ -184,7 +194,7 @@ export function useChat({ path, historyPath, wsOptions }: UseChatOptions) {
                     setIsConnected(false);
                 }
             },
-            wsOptions,
+            effectiveOptions,
         );
 
         wsRef.current = ws;
@@ -224,7 +234,7 @@ export function useChat({ path, historyPath, wsOptions }: UseChatOptions) {
             if (!content.trim()) return;
             if (!wsRef.current || wsRef.current.readyState() !== WebSocket.OPEN) {
                 pendingMessageRef.current = content;
-                connect();
+                void connect();
             } else {
                 wsRef.current.send(content);
             }

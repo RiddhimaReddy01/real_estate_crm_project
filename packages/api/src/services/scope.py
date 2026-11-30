@@ -8,6 +8,8 @@ queries (Documents, Conditions, etc.).
 """
 
 from db import Application, ApplicationBorrower, Borrower
+from db.enums import UserRole
+from sqlalchemy import or_
 
 from ..schemas.auth import DataScope, UserContext
 
@@ -46,4 +48,13 @@ def apply_data_scope(stmt, scope: DataScope, user: UserContext, *, join_to_appli
         if join_to_application is not None:
             stmt = stmt.join(join_to_application)
         stmt = stmt.where(Application.assigned_to == scope.assigned_to)
+    elif user.role == UserRole.UNDERWRITER:
+        if join_to_application is not None:
+            stmt = stmt.join(join_to_application)
+        stmt = stmt.where(
+            or_(
+                Application.assigned_underwriter == user.user_id,
+                Application.assigned_underwriter.is_(None),
+            )
+        )
     return stmt

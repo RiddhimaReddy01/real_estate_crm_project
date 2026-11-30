@@ -1,6 +1,10 @@
 // This project was developed with assistance from AI tools.
 
 import { useState } from 'react';
+import { DocumentPreview } from '@/components/document-preview';
+import { StaffClosingCard } from '@/components/loan-closing';
+import { HandoffHistory } from '@/components/loan-review';
+import { useReviewAction } from '@/hooks/use-review-action';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { staffName } from '@/lib/staff-names';
 import {
@@ -16,9 +20,11 @@ import {
 import { useApplication } from '@/hooks/use-applications';
 import { useConditions } from '@/hooks/use-conditions';
 import { useDecisions } from '@/hooks/use-decisions';
+import { useDocuments } from '@/hooks/use-documents';
 import { useRiskAssessment, useComplianceResult } from '@/hooks/use-underwriting';
 import { useFeatures } from '@/hooks/use-features';
 import { formatCurrency, formatDate, formatPercent } from '@/lib/format';
+import { DOC_TYPE_LABELS } from '@/lib/labels';
 import { APPLICATION_STAGE_LABELS, LOAN_TYPE_LABELS, type ApplicationStage } from '@/schemas/enums';
 import type { ApplicationResponse } from '@/schemas/applications';
 import type { Condition } from '@/schemas/conditions';
@@ -254,6 +260,7 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 function ComplianceChecksCard({ appId, stage }: { appId: number; stage?: ApplicationStage }) {
+    const check = useReviewAction(appId);
     const { data: result, isError } = useComplianceResult(appId);
     const hasData = result && !isError;
     const disabled = !stageAllows(stage, ASSESSMENT_STAGES);
@@ -277,14 +284,15 @@ function ComplianceChecksCard({ appId, stage }: { appId: number; stage?: Applica
                     )}
                 </h4>
                 <button
-                    onClick={() => chatPrefill(`Run compliance checks on application #${appId}`)}
-                    disabled={disabled}
+                    onClick={() => check.mutate({ action: 'closing/compliance' })}
+                    disabled={disabled || check.isPending}
                     title={tooltip ?? undefined}
                     className="flex items-center gap-1.5 rounded-lg bg-[#1e3a5f] px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152e42] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                    {hasData ? 'Re-run' : 'Run Checks'}
+                    {check.isPending ? 'Checking…' : hasData ? 'Re-run' : 'Run Checks'}
                 </button>
             </div>
+            {check.isError && <p role="alert" className="mb-3 text-sm text-red-600">{check.error.message}</p>}
             <div className="space-y-2">
                 {checks.map((check) => {
                     const Icon = check.icon;
@@ -322,10 +330,15 @@ function ComplianceChecksCard({ appId, stage }: { appId: number; stage?: Applica
 
 function ConditionsCard({ appId, stage }: { appId: number; stage?: ApplicationStage }) {
     const { data: conditions, isLoading } = useConditions(appId);
+    const conditionAction = useReviewAction(appId);
+    const [issuing, setIssuing] = useState(false);
+    const [description, setDescription] = useState('');
+    const [severity, setSeverity] = useState('prior_to_closing');
     const items = conditions?.data ?? [];
-    const openCount = items.filter((c) => c.status === 'open' || c.status === 'responded' || c.status === 'escalated').length;
+    const openCount = items.filter((c) => c.status !== 'cleared' && c.status !== 'waived').length;
     const disabled = !stageAllows(stage, DECISION_STAGES);
     const tooltip = disabledReason(stage, DECISION_STAGES);
+    const canClear = !disabled || stage === 'clear_to_close';
 
     if (isLoading) {
         return (
@@ -344,15 +357,41 @@ function ConditionsCard({ appId, stage }: { appId: number; stage?: ApplicationSt
                     Conditions {openCount > 0 && `(${openCount} Open)`}
                 </h4>
                 <button
-                    onClick={() => chatPrefill(`Issue a new condition for application #${appId}`)}
+                    onClick={() => { conditionAction.reset(); setIssuing(!issuing); }}
                     disabled={disabled}
                     title={tooltip ?? undefined}
                     className="flex items-center gap-1.5 rounded-lg bg-[#1e3a5f] px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152e42] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                     <Plus className="h-3.5 w-3.5" />
-                    Issue New Condition
+                    {issuing ? 'Cancel' : 'Issue new condition'}
                 </button>
             </div>
+            {issuing && (
+                <form className="mb-4 space-y-2" onSubmit={(event) => {
+                    event.preventDefault();
+                    conditionAction.mutate({ action: 'conditions', body: { description: description.trim(), severity } }, {
+                        onSuccess: () => { setDescription(''); setIssuing(false); },
+                    });
+                }}>
+                    <label className="block text-sm">What does the borrower need to provide?
+                        <textarea required maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)}
+                            className="mt-1 w-full rounded border border-border bg-background p-2" />
+                    </label>
+                    <label className="block text-sm">Milestone
+                        <select value={severity} onChange={(event) => setSeverity(event.target.value)} className="ml-2 rounded border border-border bg-background p-2">
+                            <option value="prior_to_approval">Before approval</option>
+                            <option value="prior_to_docs">Before documents</option>
+                            <option value="prior_to_closing">Before closing</option>
+                            <option value="prior_to_funding">Before funding</option>
+                        </select>
+                    </label>
+                    <button type="submit" disabled={!description.trim() || conditionAction.isPending}
+                        className="rounded-md bg-[#1e3a5f] px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+                        Send to borrower
+                    </button>
+                </form>
+            )}
+            {conditionAction.isError && <p role="alert" className="mb-3 text-sm text-red-600">{conditionAction.error.message}</p>}
             {items.length === 0 ? (
                 <div className="flex flex-col items-center gap-2 py-6 text-muted-foreground">
                     <CheckCircle2 className="h-6 w-6 text-emerald-500" />
@@ -368,8 +407,25 @@ function ConditionsCard({ appId, stage }: { appId: number; stage?: ApplicationSt
                                 {cond.response_text && (
                                     <p className="mt-0.5 text-xs text-muted-foreground italic">Response: {cond.response_text}</p>
                                 )}
+                                {cond.document_ids.length > 0 && (
+                                    <ul className="mt-2 flex flex-wrap gap-2">
+                                        {cond.document_ids.map((id) => (
+                                            <li key={id} className="flex items-center gap-1">
+                                                <span className="text-xs">Evidence #{id}</span>
+                                                <DocumentPreview applicationId={appId} documentId={id} />
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
                             </div>
                             <div className="flex shrink-0 items-start gap-2">
+                                {['responded', 'under_review'].includes(cond.status ?? '') && canClear && (
+                                    <button type="button" disabled={conditionAction.isPending}
+                                        onClick={() => conditionAction.mutate({ action: `conditions/${cond.id}/clear` })}
+                                        className="rounded border border-border px-2 py-0.5 text-xs font-medium hover:bg-background disabled:opacity-50">
+                                        Clear condition
+                                    </button>
+                                )}
                                 {cond.status && (
                                     <span className={cn('rounded px-2 py-0.5 text-xs font-medium', CONDITION_STATUS_COLORS[cond.status] ?? 'bg-slate-100 text-slate-600')}>
                                         {cond.status.replace(/_/g, ' ')}
@@ -484,23 +540,29 @@ function RecommendationBanner({ appId }: { appId: number }) {
 function DecisionPanel({ appId, stage }: { appId: number; stage?: ApplicationStage }) {
     const [decision, setDecision] = useState<string>('');
     const [rationale, setRationale] = useState('');
+    const [reviewed, setReviewed] = useState(false);
+    const reviewAction = useReviewAction(appId);
     const stageDisabled = !stageAllows(stage, DECISION_STAGES);
     const tooltip = disabledReason(stage, DECISION_STAGES);
 
     const options = [
-        { value: 'approved', label: 'Approve' },
-        { value: 'conditional_approval', label: 'Approve w/ Conditions' },
-        { value: 'suspended', label: 'Suspend' },
-        { value: 'denied', label: 'Deny' },
+        { value: 'approve', label: 'Approve' },
+        { value: 'suspend', label: 'Suspend' },
+        { value: 'deny', label: 'Deny' },
     ];
 
-    const canSubmit = !stageDisabled && decision !== '' && rationale.trim().length > 0;
+    const canSubmit = !stageDisabled && !reviewAction.isPending && reviewed &&
+        decision !== '' && rationale.trim().length > 0;
 
     const handleSubmit = () => {
         if (!canSubmit) return;
-        const label = options.find((o) => o.value === decision)?.label ?? decision;
-        const msg = `Record decision: ${label} for application #${appId}. Rationale: ${rationale.trim()}`;
-        chatPrefill(msg);
+        reviewAction.mutate({
+            action: 'closing/decision',
+            body: {
+                decision, rationale: rationale.trim(), confirmed: true,
+                denial_reasons: decision === 'deny' ? [rationale.trim()] : undefined,
+            },
+        }, { onSuccess: () => { setReviewed(false); setDecision(''); setRationale(''); } });
     };
 
     return (
@@ -538,7 +600,7 @@ function DecisionPanel({ appId, stage }: { appId: number; stage?: ApplicationSta
                                     name="decision"
                                     value={opt.value}
                                     checked={isSelected}
-                                    onChange={() => setDecision(opt.value)}
+                                    onChange={() => { setDecision(opt.value); setReviewed(false); }}
                                     className="h-4 w-4 text-[#1e3a5f] focus:ring-[#1e3a5f]"
                                 />
                                 <span className={cn('text-sm font-medium', isSelected ? 'font-bold text-[#1e3a5f]' : 'text-foreground')}>
@@ -552,19 +614,26 @@ function DecisionPanel({ appId, stage }: { appId: number; stage?: ApplicationSta
                     <label className="mb-2 block text-sm font-medium text-foreground">Rationale / Notes</label>
                     <textarea
                         value={rationale}
-                        onChange={(e) => setRationale(e.target.value)}
+                        onChange={(e) => { setRationale(e.target.value); setReviewed(false); }}
+                        maxLength={2000}
                         placeholder="Enter decision rationale..."
                         rows={4}
                         className="w-full resize-none rounded-lg border border-border bg-transparent p-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30"
                     />
                 </div>
+                <p className="mb-3 text-xs text-muted-foreground">Approving while there are open conditions sends the requirements back to the borrower.</p>
+                <label className="mb-4 flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />
+                    I confirm this underwriting decision.
+                </label>
+                {reviewAction.isError && <p role="alert" className="mb-3 text-sm text-red-600">{reviewAction.error.message}</p>}
                 <button
                     onClick={handleSubmit}
                     disabled={!canSubmit}
                     className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1e3a5f] py-3 font-bold text-white shadow-md transition-colors hover:bg-[#152e42] disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                     <Gavel className="h-4 w-4" />
-                    Record Decision
+                    {reviewAction.isPending ? 'Recording…' : 'Record Decision'}
                 </button>
             </fieldset>
         </CardShell>
@@ -681,6 +750,7 @@ function UnderwriterDetail() {
     const appId = Number(applicationId);
 
     const { data: app, isLoading: appLoading } = useApplication(appId);
+    const documents = useDocuments(app?.id);
     const { data: features } = useFeatures();
 
     if (appLoading) {
@@ -740,15 +810,32 @@ function UnderwriterDetail() {
                     <RiskAssessmentCard appId={appId} stage={stage} predictiveModelEnabled={features?.predictive_model ?? false} />
                     <RecommendationBanner appId={appId} />
                     <ComplianceChecksCard appId={appId} stage={stage} />
+                    <CardShell>
+                        <h3 className="mb-3 text-sm font-semibold">Application documents</h3>
+                        {documents.isError ? <p role="alert" className="text-sm text-red-600">Could not load documents.</p>
+                            : documents.isLoading ? <Skeleton className="h-12 w-full" />
+                              : documents.data?.data.length ? (
+                                <ul className="divide-y divide-border">
+                                    {documents.data.data.map((document) => (
+                                        <li key={document.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                                            <span>{DOC_TYPE_LABELS[document.doc_type] ?? document.doc_type}</span>
+                                            <DocumentPreview applicationId={appId} documentId={document.id} />
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No documents uploaded.</p>}
+                    </CardShell>
                     <ConditionsCard appId={appId} stage={stage} />
                 </div>
 
                 {/* Right column (sticky) */}
                 <div className="flex flex-col gap-6 lg:col-span-4 lg:sticky lg:top-[80px]">
                     <DecisionPanel appId={appId} stage={stage} />
+                    {stage && <StaffClosingCard applicationId={appId} stage={stage} />}
                     <AppSummaryCard app={app} />
                     <ComplianceKBCard />
                     <PastDecisions appId={appId} />
+                    <HandoffHistory applicationId={appId} />
                 </div>
             </div>
         </div>

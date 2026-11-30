@@ -93,7 +93,7 @@ test.describe("Chat Panel", () => {
 
     test("should show clear history button after sending a message and clear on click", async ({ page }) => {
         const textarea = await ensureChatVisible(page);
-        const clearButton = page.locator('button[aria-label="Clear chat history"]');
+        const clearButton = page.locator('button[aria-label="Clear chat history"]').first();
 
         // Send a message so the trash button appears
         await textarea.fill("Message to be cleared");

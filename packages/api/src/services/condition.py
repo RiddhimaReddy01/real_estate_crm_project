@@ -21,6 +21,7 @@ from db import (
 from db.enums import ApplicationStage
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from ..schemas.auth import UserContext
 from ..services.application import get_application
@@ -59,7 +60,11 @@ async def get_conditions(
         return None
 
     # Query conditions for this application
-    cond_stmt = select(Condition).where(Condition.application_id == application_id)
+    cond_stmt = (
+        select(Condition)
+        .options(selectinload(Condition.documents))
+        .where(Condition.application_id == application_id)
+    )
     if open_only:
         cond_stmt = cond_stmt.where(
             Condition.status.in_([ConditionStatus.OPEN, ConditionStatus.RESPONDED])
@@ -81,6 +86,7 @@ async def get_conditions(
             "iteration_count": c.iteration_count or 0,
             "waiver_rationale": c.waiver_rationale,
             "created_at": c.created_at.isoformat() if c.created_at else None,
+            "document_ids": [doc.id for doc in c.documents],
         }
         for c in conditions
     ]
@@ -110,7 +116,10 @@ async def respond_to_condition(
     cond_result = await session.execute(cond_stmt)
     condition = cond_result.scalar_one_or_none()
 
-    if condition is None:
+    if condition is None or condition.status not in {
+        ConditionStatus.OPEN,
+        ConditionStatus.RESPONDED,
+    }:
         return None
 
     # Record response
@@ -168,6 +177,8 @@ async def link_document_to_condition(
 
     if condition is None:
         return None
+    if condition.status not in {ConditionStatus.OPEN, ConditionStatus.RESPONDED}:
+        return {"error": "This condition is no longer accepting evidence."}
 
     # Fetch document (must belong to the same application)
     doc_stmt = select(Document).where(
@@ -179,6 +190,8 @@ async def link_document_to_condition(
 
     if document is None:
         return None
+    if document.condition_id not in {None, condition_id}:
+        return {"error": "This document is already attached to another condition."}
 
     # Link document to condition
     document.condition_id = condition_id

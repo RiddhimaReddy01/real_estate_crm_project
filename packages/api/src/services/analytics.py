@@ -9,7 +9,7 @@ All functions are pure async queries -- no side effects.
 import logging
 from datetime import UTC, datetime, timedelta
 
-from db import Application, Decision
+from db import Application, AuditEvent, Decision
 from db.enums import ApplicationStage, DecisionType, LoanType
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,42 +59,58 @@ async def get_pipeline_summary(
     stage_counts = [StageCount(stage=row[0].value, count=row[1]) for row in stage_result.all()]
 
     total = sum(sc.count for sc in stage_counts)
+    terminal_stages = {stage.value for stage in ApplicationStage.terminal_stages()}
+    active = sum(sc.count for sc in stage_counts if sc.stage not in terminal_stages)
 
-    # Pull-through rate: closed / total initiated in period
-    initiated_stmt = select(func.count(Application.id)).where(Application.created_at >= cutoff)
+    # Use the same origination cohort for both sides of pull-through.
+    created_in_window = Application.created_at.between(cutoff, now)
+    initiated_stmt = select(func.count(Application.id)).where(created_in_window)
     initiated_result = await session.execute(initiated_stmt)
     initiated = initiated_result.scalar() or 0
 
     closed_stmt = select(func.count(Application.id)).where(
+        created_in_window,
         Application.stage == ApplicationStage.CLOSED,
-        Application.updated_at >= cutoff,
     )
     closed_result = await session.execute(closed_stmt)
     closed = closed_result.scalar() or 0
 
     pull_through = (closed / initiated * 100) if initiated > 0 else 0.0
 
-    # Average days to close (applications that reached closed in period)
-    avg_close_stmt = select(
-        func.avg(func.extract("epoch", Application.updated_at - Application.created_at) / 86400.0)
-    ).where(
-        Application.stage == ApplicationStage.CLOSED,
-        Application.updated_at >= cutoff,
+    # Some older records only kept the closing milestone in their audit history.
+    closing_events = (
+        select(
+            AuditEvent.application_id,
+            func.min(AuditEvent.timestamp).label("closed_at"),
+        )
+        .where(
+            AuditEvent.event_type == "stage_transition",
+            AuditEvent.event_data["synthetic"].as_string().is_distinct_from("true"),
+            AuditEvent.event_data["to_stage"].as_string() == ApplicationStage.CLOSED.value,
+        )
+        .group_by(AuditEvent.application_id)
+        .subquery()
+    )
+    closed_at = func.coalesce(Application.closing_date, closing_events.c.closed_at)
+    avg_close_stmt = (
+        select(func.avg(func.extract("epoch", closed_at - Application.created_at) / 86400.0))
+        .select_from(Application)
+        .outerjoin(closing_events, closing_events.c.application_id == Application.id)
+        .where(
+            Application.stage == ApplicationStage.CLOSED,
+            closed_at.between(cutoff, now),
+            closed_at >= Application.created_at,
+        )
     )
     avg_close_result = await session.execute(avg_close_stmt)
     avg_days_raw = avg_close_result.scalar()
     avg_days_to_close = round(float(avg_days_raw), 1) if avg_days_raw is not None else None
 
-    # Turn times per stage transition
-    # We approximate using audit events that record stage changes.
-    # Since audit_events track each stage transition with timestamps, we use
-    # the application's updated_at as a proxy for the latest transition.
-    # For MVP, we compute from (created_at -> closed updated_at) overall
-    # and use a simplified per-stage approach based on stage ordering.
     turn_times = await _compute_turn_times(session, cutoff)
 
     return PipelineSummary(
         total_applications=total,
+        active_applications=active,
         by_stage=stage_counts,
         pull_through_rate=round(pull_through, 1),
         avg_days_to_close=avg_days_to_close,
@@ -114,8 +130,6 @@ async def _compute_turn_times(
     record the from/to stages in event_data. Falls back to empty list if
     no stage transition events exist (pre-Phase 5 data).
     """
-    from db import AuditEvent
-
     turn_times: list[StageTurnTime] = []
 
     for from_stage, to_stage in _TURN_TIME_TRANSITIONS:
@@ -132,6 +146,7 @@ async def _compute_turn_times(
             )
             .where(
                 AuditEvent.event_type == "stage_transition",
+                AuditEvent.event_data["synthetic"].as_string().is_distinct_from("true"),
                 AuditEvent.timestamp >= cutoff,
                 AuditEvent.event_data["to_stage"].as_string() == to_stage.value,
             )
@@ -145,6 +160,7 @@ async def _compute_turn_times(
             )
             .where(
                 AuditEvent.event_type == "stage_transition",
+                AuditEvent.event_data["synthetic"].as_string().is_distinct_from("true"),
                 AuditEvent.event_data["to_stage"].as_string() == from_stage.value,
             )
             .subquery("from_events")
@@ -371,6 +387,7 @@ _ACTIVE_STAGES = frozenset(
         ApplicationStage.UNDERWRITING,
         ApplicationStage.CONDITIONAL_APPROVAL,
         ApplicationStage.CLEAR_TO_CLOSE,
+        ApplicationStage.SIGNED,
     }
 )
 
@@ -533,8 +550,6 @@ async def _lo_avg_turn_time(
     product_clause: list,
 ) -> float | None:
     """Avg days between two stage transitions for a specific LO's applications."""
-    from db import AuditEvent
-
     to_events = (
         select(
             AuditEvent.application_id,
@@ -543,6 +558,7 @@ async def _lo_avg_turn_time(
         .join(Application, AuditEvent.application_id == Application.id)
         .where(
             AuditEvent.event_type == "stage_transition",
+            AuditEvent.event_data["synthetic"].as_string().is_distinct_from("true"),
             AuditEvent.timestamp >= cutoff,
             AuditEvent.event_data["to_stage"].as_string() == to_stage.value,
             Application.assigned_to == lo_id,
@@ -558,6 +574,7 @@ async def _lo_avg_turn_time(
         )
         .where(
             AuditEvent.event_type == "stage_transition",
+            AuditEvent.event_data["synthetic"].as_string().is_distinct_from("true"),
             AuditEvent.event_data["to_stage"].as_string() == from_stage.value,
         )
         .subquery("from_events")

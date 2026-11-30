@@ -10,8 +10,8 @@ import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from db import Application, ApplicationBorrower, ApplicationFinancials, Borrower
-from db.enums import ApplicationStage, LoanType
+from db import Application, ApplicationBorrower, ApplicationFinancials, Borrower, Condition
+from db.enums import ApplicationStage, ConditionStatus, LoanType, UserRole
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -29,9 +29,15 @@ class InvalidTransitionError(ValueError):
 
 
 _TERMINAL_STAGES = ApplicationStage.terminal_stages()
+_OPEN_CONDITION_STATUSES = tuple(
+    status
+    for status in ConditionStatus
+    if status not in {ConditionStatus.CLEARED, ConditionStatus.WAIVED}
+)
 
 _SORT_COLUMNS = {
     "updated_at": Application.updated_at.desc(),
+    "created_at": Application.created_at.desc(),
     "loan_amount": Application.loan_amount.desc().nulls_last(),
 }
 
@@ -44,6 +50,7 @@ async def list_applications(
     limit: int = 20,
     filter_stage: ApplicationStage | None = None,
     filter_stalled: bool = False,
+    filter_overdue: bool = False,
     sort_by: str | None = None,
 ) -> tuple[list[Application], int]:
     """Return applications visible to the current user.
@@ -51,17 +58,24 @@ async def list_applications(
     Args:
         filter_stage: Only return applications in this stage.
         filter_stalled: Only return non-terminal apps with no activity for 7+ days.
-        sort_by: Sort key -- "updated_at", "loan_amount", or "urgency".
+        filter_overdue: Only return active applications with overdue conditions.
+        sort_by: Sort key -- "updated_at", "created_at", "loan_amount", or "urgency".
             "urgency" is handled post-query by the route layer.
     """
+    now = datetime.now(UTC)
+
     # Count query -- use DISTINCT to prevent inflation from junction join
     count_stmt = select(func.count(func.distinct(Application.id)))
     count_stmt = apply_data_scope(count_stmt, user.data_scope, user)
-    count_stmt = _apply_filters(count_stmt, filter_stage, filter_stalled)
+    count_stmt = _apply_filters(count_stmt, filter_stage, filter_stalled, filter_overdue, now)
     total = (await session.execute(count_stmt)).scalar() or 0
 
     # Data query
     order = _SORT_COLUMNS.get(sort_by, Application.updated_at.desc())
+    sort_order = [order, Application.id.desc()]
+    if user.role == UserRole.CEO and sort_by == "updated_at":
+        # Future-dated demo records should follow updates that already happened.
+        sort_order.insert(0, (Application.updated_at > now).asc())
     stmt = (
         select(Application)
         .options(
@@ -70,27 +84,35 @@ async def list_applications(
             ),
             selectinload(Application.prequalification_decision),
         )
-        .order_by(order)
+        .order_by(*sort_order)
         .offset(offset)
         .limit(limit)
     )
     stmt = apply_data_scope(stmt, user.data_scope, user)
-    stmt = _apply_filters(stmt, filter_stage, filter_stalled)
+    stmt = _apply_filters(stmt, filter_stage, filter_stalled, filter_overdue, now)
     result = await session.execute(stmt)
     applications = result.unique().scalars().all()
 
     return applications, total
 
 
-def _apply_filters(stmt, filter_stage, filter_stalled):
-    """Apply optional WHERE clauses for stage and stalled filters."""
+def _apply_filters(stmt, filter_stage, filter_stalled, filter_overdue, now):
+    """Apply optional stage and exception filters."""
     if filter_stage is not None:
         stmt = stmt.where(Application.stage == filter_stage)
+    if filter_stalled or filter_overdue:
+        stmt = stmt.where(Application.stage.notin_(_TERMINAL_STAGES))
     if filter_stalled:
-        cutoff = datetime.now(UTC) - timedelta(days=7)
+        stmt = stmt.where(Application.updated_at < now - timedelta(days=7))
+    if filter_overdue:
         stmt = stmt.where(
-            Application.updated_at < cutoff,
-            Application.stage.notin_([s.value for s in _TERMINAL_STAGES]),
+            select(Condition.id)
+            .where(
+                Condition.application_id == Application.id,
+                Condition.status.in_(_OPEN_CONDITION_STATUSES),
+                Condition.due_date < now,
+            )
+            .exists()
         )
     return stmt
 

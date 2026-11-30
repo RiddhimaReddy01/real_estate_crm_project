@@ -221,7 +221,7 @@ BORROWERS: list[dict] = [
         "keycloak_user_id": SARAH_MITCHELL_ID,
         "first_name": "Sarah",
         "last_name": "Mitchell",
-        "email": "sarah.mitchell@example.com",
+        "email": "riddhimareddy1@gmail.com",
         "ssn": "ENC:293-84-1567",
         "dob": datetime(1988, 6, 15, tzinfo=UTC),
     },

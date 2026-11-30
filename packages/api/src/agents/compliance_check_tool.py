@@ -18,6 +18,7 @@ from db.enums import ApplicationStage, DocumentType
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
+from ..schemas.auth import UserContext
 from ..services.application import get_application, get_financials
 from ..services.audit import write_audit_event
 from ..services.compliance.checks import (
@@ -74,7 +75,13 @@ async def compliance_check(
         application_id: The loan application ID to check.
         regulation_type: Which check to run -- "ECOA", "ATR_QM", "TRID", or "ALL".
     """
-    user = _user_context_from_state(state)
+    return await run_compliance_check(
+        application_id, regulation_type, _user_context_from_state(state)
+    )
+
+
+async def run_compliance_check(application_id: int, regulation_type: str, user: UserContext) -> str:
+    """Run and record checks with the authenticated caller's data scope."""
     regulation_type = regulation_type.upper().strip()
 
     valid_types = {"ECOA", "ATR_QM", "TRID", "ALL"}

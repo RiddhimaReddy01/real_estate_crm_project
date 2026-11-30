@@ -16,6 +16,7 @@ export const StageTurnTimeSchema = z.object({
 
 export const PipelineSummarySchema = z.object({
     total_applications: z.number(),
+    active_applications: z.number(),
     by_stage: z.array(StageCountSchema),
     pull_through_rate: z.number(),
     avg_days_to_close: z.number().nullable().optional(),

@@ -58,6 +58,7 @@ async def test_pipeline_summary_returns_formatted_output(
 
     mock_get_pipeline.return_value = PipelineSummary(
         total_applications=42,
+        active_applications=25,
         by_stage=[
             StageCount(stage="application", count=10),
             StageCount(stage="underwriting", count=15),
@@ -79,7 +80,7 @@ async def test_pipeline_summary_returns_formatted_output(
     result = await ceo_pipeline_summary.ainvoke({"days": 90, "state": _CEO_STATE})
 
     assert "Pipeline Summary (90-day window)" in result
-    assert "Total active applications: 42" in result
+    assert "Total active applications: 25" in result
     assert "Pull-through rate: 40.5%" in result
     assert "Average days to close: 28.3" in result
     assert "Application -> Underwriting: 5.2 days" in result
@@ -96,6 +97,7 @@ async def test_pipeline_summary_no_turn_times(mock_audit, mock_get_pipeline, moc
 
     mock_get_pipeline.return_value = PipelineSummary(
         total_applications=5,
+        active_applications=5,
         by_stage=[StageCount(stage="application", count=5)],
         pull_through_rate=0.0,
         avg_days_to_close=None,
@@ -256,7 +258,12 @@ async def test_application_lookup_by_id(mock_audit, mock_session_cls):
 
     from src.agents.ceo_tools import ceo_application_lookup
 
-    result = await ceo_application_lookup.ainvoke({"application_id": 100, "state": _CEO_STATE})
+    with patch("src.agents.ceo_tools.get_conditions", new_callable=AsyncMock) as conditions:
+        conditions.return_value = [
+            {"description": "Verify income", "due_date": "2026-02-20", "status": "open"}
+        ]
+        result = await ceo_application_lookup.ainvoke({"application_id": 100, "state": _CEO_STATE})
+    assert "Verify income (open, due 2026-02-20)" in result
 
     assert "Application #100" in result
     assert "Underwriting" in result
@@ -308,8 +315,11 @@ async def test_audit_trail_returns_events(mock_audit, mock_get_events, mock_sess
 
     evt = MagicMock()
     evt.timestamp = datetime(2026, 2, 1, 10, 0, 0, tzinfo=UTC)
-    evt.event_type = "application_created"
+    evt.event_type = "decision"
     evt.user_id = "lo-james"
+    evt.user_role = "underwriter"
+    evt.decision_id = 5
+    evt.event_data = {"decision_type": "conditional_approval", "sensitive_field": "secret"}
     mock_get_events.return_value = [evt]
 
     from src.agents.ceo_tools import ceo_audit_trail
@@ -317,8 +327,12 @@ async def test_audit_trail_returns_events(mock_audit, mock_get_events, mock_sess
     result = await ceo_audit_trail.ainvoke({"application_id": 100, "state": _CEO_STATE})
 
     assert "Audit trail for application #100" in result
-    assert "application_created" in result
+    assert "2026-02-01T10:00:00+00:00" in result
+    assert '"decision_type": "conditional_approval"' in result
     assert "lo-james" in result
+    assert "underwriter" in result
+    assert "sensitive_field" not in result
+    assert "/ceo/loans/100" in result
 
 
 @pytest.mark.asyncio
@@ -471,3 +485,97 @@ def test_ceo_agent_config_exists():
     config = load_agent_config("ceo-assistant")
     assert config["agent"]["name"] == "ceo_assistant"
     assert config["agent"]["persona"] == "ceo"
+
+
+@pytest.mark.asyncio
+@patch("src.agents.ceo_tools.SessionLocal")
+@patch("src.agents.ceo_tools.list_applications")
+@patch("src.agents.ceo_tools.write_audit_event", new_callable=AsyncMock)
+async def test_latest_loans_uses_dashboard_query(mock_audit, mock_list, mock_session_cls):
+    from types import SimpleNamespace
+
+    from db.enums import ApplicationStage
+
+    from src.agents.ceo_tools import ceo_latest_loans
+
+    ctx, session = _mock_session_ctx()
+    mock_session_cls.return_value = ctx
+    mock_list.return_value = (
+        [SimpleNamespace(id=100, stage=ApplicationStage.UNDERWRITING, created_at=_NOW)],
+        3,
+    )
+
+    with patch("src.agents.ceo_tools.get_loan_oversight", new_callable=AsyncMock) as oversight:
+        oversight.return_value = {
+            100: SimpleNamespace(
+                open_conditions=2,
+                overdue_conditions=1,
+                days_in_stage=8,
+                last_milestone="stage_transition",
+                last_milestone_at=_NOW,
+            )
+        }
+        result = await ceo_latest_loans.ainvoke(
+            {
+                "order": "created_at",
+                "stage": "underwriting",
+                "limit": 2,
+                "stalled_only": True,
+                "overdue_only": True,
+                "state": _CEO_STATE,
+            }
+        )
+    assert "Open conditions: 2, overdue: 1" in result
+
+    assert "Newest applications (1 of 3 matching)" in result
+    assert "/ceo/loans/100" in result
+    args, kwargs = mock_list.await_args
+    assert args[0] is session
+    assert args[1].user_id == "ceo-001"
+    assert kwargs == {
+        "limit": 2,
+        "filter_stage": ApplicationStage.UNDERWRITING,
+        "filter_stalled": True,
+        "filter_overdue": True,
+        "sort_by": "created_at",
+    }
+    mock_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mind_connected", [False, True])
+async def test_ceo_graph_keeps_native_tools_and_only_exposes_mind_recall(mind_connected):
+    from types import SimpleNamespace
+
+    from src.agents.ceo_assistant import build_graph
+
+    memory = (
+        [
+            SimpleNamespace(name=name, ainvoke=AsyncMock())
+            for name in ("mind_context", "mind_query", "mind_remember")
+        ]
+        if mind_connected
+        else []
+    )
+    with (
+        patch("src.agents.ceo_assistant.get_mind_tools", return_value=memory),
+        patch("src.agents.ceo_assistant.build_agent_graph") as compile_graph,
+    ):
+        build_graph({})
+
+    registered = {tool.name: tool for tool in compile_graph.call_args.args[1]}
+    assert {"ceo_latest_loans", "ceo_audit_trail", "ceo_application_lookup"} <= registered.keys()
+    assert ("mind_context" in registered) is mind_connected
+    assert ("mind_query" in registered) is mind_connected
+    assert "mind_remember" not in registered
+    if mind_connected:
+        await registered["mind_context"].ainvoke({})
+        memory[0].ainvoke.assert_awaited_once_with({"action": "load", "sections": ["priorities"]})
+        await registered["mind_query"].ainvoke({"query_text": "Prior pipeline analysis"})
+        memory[1].ainvoke.assert_awaited_once_with(
+            {
+                "query": "Prior pipeline analysis",
+                "mode": "hybrid",
+                "retrieve_only": True,
+            }
+        )

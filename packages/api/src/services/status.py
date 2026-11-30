@@ -73,6 +73,12 @@ STAGE_INFO: dict[str, StageInfo] = {
         next_step="No further action required.",
         typical_timeline="Complete",
     ),
+    ApplicationStage.SIGNED.value: StageInfo(
+        label="Signed",
+        description="You signed the demo closing terms.",
+        next_step="Your loan officer will close your loan.",
+        typical_timeline="Awaiting staff",
+    ),
     ApplicationStage.DENIED.value: StageInfo(
         label="Denied",
         description="Your loan application was not approved at this time.",

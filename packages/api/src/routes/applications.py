@@ -33,6 +33,7 @@ from ..services import application as app_service
 from ..services.application import InvalidTransitionError
 from ..services.condition import get_conditions, respond_to_condition
 from ..services.disclosure import REQUIRED_DISCLOSURES, get_disclosure_status
+from ..services.loan_oversight import get_loan_oversight
 from ..services.products import PRODUCTS
 from ..services.rate_lock import get_rate_lock_status
 from ..services.status import get_application_status
@@ -122,9 +123,10 @@ async def list_applications(
     session: AsyncSession = Depends(get_db),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
-    sort_by: Literal["urgency", "updated_at", "loan_amount"] | None = None,
+    sort_by: Literal["urgency", "updated_at", "created_at", "loan_amount"] | None = None,
     filter_stage: ApplicationStage | None = None,
     filter_stalled: bool = Query(default=False),
+    filter_overdue: bool = Query(default=False),
 ) -> ApplicationListResponse:
     """List applications visible to the current user's role and data scope."""
     applications, total = await app_service.list_applications(
@@ -134,10 +136,16 @@ async def list_applications(
         limit=limit,
         filter_stage=filter_stage,
         filter_stalled=filter_stalled,
+        filter_overdue=filter_overdue,
         sort_by=sort_by if sort_by != "urgency" else None,
     )
 
     items = [_build_app_response(app) for app in applications]
+
+    if user.role == UserRole.CEO:
+        oversight = await get_loan_oversight(session, applications)
+        for item in items:
+            item.oversight = oversight[item.id]
 
     # Enrich with urgency for LO/admin roles
     if user.role in _URGENCY_ROLES and applications:
@@ -192,7 +200,10 @@ async def get_application(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
         )
-    return _build_app_response(app)
+    item = _build_app_response(app)
+    if user.role == UserRole.CEO:
+        item.oversight = (await get_loan_oversight(session, [app]))[application_id]
+    return item
 
 
 @router.get(
@@ -275,6 +286,7 @@ async def get_rate_lock(
     dependencies=[
         Depends(
             require_roles(
+                UserRole.CEO,
                 UserRole.ADMIN,
                 UserRole.BORROWER,
                 UserRole.LOAN_OFFICER,
@@ -296,6 +308,8 @@ async def list_conditions(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
         )
+    if user.role == UserRole.CEO:
+        result = [{**condition, "response_text": None} for condition in result]
     return ConditionListResponse(
         data=result,
         pagination=Pagination(
@@ -432,6 +446,10 @@ async def update_application(
 
     # Stage transitions go through the state machine
     new_stage = updates.pop("stage", None)
+    if new_stage in {ApplicationStage.SIGNED, ApplicationStage.CLOSED}:
+        raise HTTPException(422, "Use the application signing or closing action.")
+    if new_stage in {ApplicationStage.CONDITIONAL_APPROVAL, ApplicationStage.CLEAR_TO_CLOSE}:
+        raise HTTPException(422, "Record an underwriting decision to move to this stage.")
     app = None
 
     if new_stage is not None:

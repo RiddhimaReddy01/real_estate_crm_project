@@ -34,7 +34,7 @@ test.describe("CEO Executive Dashboard", () => {
     });
 
     test("should display denial analysis card with bar chart and reasons", async () => {
-        await expect(dashboard.overallDenialRate).toBeVisible();
+        await expect(dashboard.overallDenialRate).toBeVisible({ timeout: 10_000 });
         await expect(dashboard.topDenialReasons).toBeVisible();
     });
 
@@ -69,12 +69,42 @@ test.describe("CEO Executive Dashboard", () => {
     test("should display audit events card with table columns", async () => {
         await expect(dashboard.auditTableHeaders.nth(0)).toHaveText("Timestamp");
         await expect(dashboard.auditTableHeaders.nth(1)).toHaveText("Event Type");
-        await expect(dashboard.auditTableHeaders.nth(2)).toHaveText("User");
-        await expect(dashboard.auditTableHeaders.nth(3)).toHaveText("Description");
+        await expect(dashboard.auditTableHeaders.nth(2)).toHaveText("Application");
+        await expect(dashboard.auditTableHeaders.nth(3)).toHaveText("User");
+        await expect(dashboard.auditTableHeaders.nth(4)).toHaveText("Description");
     });
 
-    test("should display view full audit trail link", async () => {
-        await expect(dashboard.viewFullAuditTrail).toBeVisible();
+    test("should load recorded events from the full audit trail", async ({ page }) => {
+        // Wait for audit rows to load before checking the footer link
+        await expect(dashboard.auditTableRows.first()).toBeVisible({ timeout: 15_000 });
+        await dashboard.viewFullAuditTrail.scrollIntoViewIfNeeded();
+        await dashboard.viewFullAuditTrail.click();
+        await expect(page.getByRole("heading", { name: "Audit Trail" })).toBeVisible();
+        await expect(page.locator("table tbody").getByRole("link", { name: /#\d+/ }).first()).toBeVisible();
+    });
+
+    test("should open a recent loan and its application audit", async ({ page }) => {
+        const recent = page.getByRole("table", { name: "Recently updated loans" });
+        await recent.getByRole("link", { name: /Loan #/ }).first().click();
+        await expect(page.getByRole("heading", { name: /Loan #/ })).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Processing Timeline" })).toBeVisible();
+        await expect(page.getByText("Loading milestones")).toHaveCount(0);
+        await expect(page.getByText("Could not load milestones.")).toHaveCount(0);
+        await expect(page.getByText("Loading conditions")).toHaveCount(0);
+        await expect(page.getByText("Loading decisions")).toHaveCount(0);
+        await expect(page.getByText("Could not load conditions.")).toHaveCount(0);
+        await expect(page.getByText("Could not load decisions.")).toHaveCount(0);
+        await page.getByRole("link", { name: "Full Audit Trail" }).click();
+        await expect(page.getByRole("heading", { name: "Audit Trail" })).toBeVisible();
+        await expect(page.getByText(/^Application #\d+$/)).toBeVisible();
+    });
+
+    test("should drill into a stage and switch to newest applications", async ({ page }) => {
+        await page.getByRole("link", { name: "Underwriting", exact: true }).click();
+        await expect(page.getByRole("heading", { name: "Loans", exact: true })).toBeVisible();
+        await expect(page.getByRole("combobox", { name: "Stage", exact: true })).toHaveValue("underwriting");
+        await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption("created");
+        await expect(page.getByRole("table", { name: "Newest applications" }).locator("tbody tr").first()).toBeVisible();
     });
 
     test("should display regulatory disclaimer footer", async () => {

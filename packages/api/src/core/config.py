@@ -8,7 +8,7 @@ Group related settings together; each group becomes a section future PRs extend.
 
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Resolve project root .env regardless of CWD (matches inference/config.py approach)
@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     )
     KEYCLOAK_REALM: str = "mortgage-ai"
     KEYCLOAK_CLIENT_ID: str = "mortgage-ai-ui"
+    STAFF_DIRECTORY_ADMIN_USERNAME: str = ""
+    STAFF_DIRECTORY_ADMIN_PASSWORD: SecretStr | None = None
+    DEMO_SIGNUP_ENABLED: bool = False
+    DEMO_SIGNUP_ADMIN_USERNAME: str = ""
+    DEMO_SIGNUP_ADMIN_PASSWORD: SecretStr | None = None
     JWKS_CACHE_TTL: int = Field(
         default=300,
         description="JWKS cache lifetime in seconds (default 5 minutes).",
@@ -135,6 +140,7 @@ class Settings(BaseSettings):
 
     # -- Storage (S3 / S4) --
     S3_ENDPOINT: str = "http://localhost:9090"
+    DOCUMENT_STORAGE_IN_DATABASE: bool = False
     S3_ACCESS_KEY: str = "s4admin"
     S3_SECRET_KEY: str = "s4secret"
     S3_BUCKET: str = "documents"
@@ -159,6 +165,53 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    # -- MIND (persistent memory + knowledge graph) --
+    MIND_API_KEY: str | None = Field(
+        default=None,
+        description=(
+            "MIND API key (prefix mind_). "
+            "Obtain from m-i-n-d.ai → Settings → Developer → API Keys. "
+            "When unset, MIND tools are disabled and agents use native tools only."
+        ),
+        validate_default=True,
+    )
+    MIND_MCP_URL: str = Field(
+        default="https://m-i-n-d.ai/mcp",
+        description="MIND remote MCP endpoint (Streamable HTTP). Override only if self-hosting.",
+    )
+
+    @field_validator("MIND_API_KEY", mode="before")
+    @classmethod
+    def _empty_mind_key_to_none(cls, v: str | None) -> str | None:
+        """Treat empty string as unset so removing the value disables MIND."""
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+    @model_validator(mode="after")
+    def _reject_default_sqladmin_key(self) -> "Settings":
+        """Block startup if SQLADMIN_SECRET_KEY is still the placeholder in non-dev."""
+        if self.SQLADMIN_SECRET_KEY == "change-me-in-production" and not self.AUTH_DISABLED:
+            raise ValueError(
+                "SQLADMIN_SECRET_KEY must be changed from the default value. "
+                "Set AUTH_DISABLED=true to suppress this check in development."
+            )
+        return self
+
+    # -- Email (optional) --
+    SMTP_HOST: str | None = Field(
+        default=None,
+        description="SMTP host. When unset, email sending is disabled (audit-only mode).",
+    )
+    SMTP_PORT: int = Field(default=587, description="SMTP port.")
+    SMTP_USERNAME: str | None = Field(default=None, description="SMTP username.")
+    SMTP_PASSWORD: str | None = Field(default=None, description="SMTP password.")
+    SMTP_FROM_ADDRESS: str = Field(
+        default="noreply@acmefintech.example.com",
+        description="From address for outbound emails.",
+    )
+    SMTP_USE_TLS: bool = Field(default=True, description="Use STARTTLS when connecting.")
 
     # -- Observability (MLFlow) --
     MLFLOW_TRACKING_URI: str | None = Field(

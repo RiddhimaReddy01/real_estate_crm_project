@@ -25,6 +25,7 @@ from .decision_tools import (
     uw_render_decision,
 )
 from .mcp_integration import get_mcp_tools
+from .mind_integration import get_mind_tools
 from .tools import affordability_calc, current_date, product_info
 from .underwriter_tools import (
     uw_application_detail,
@@ -61,7 +62,7 @@ def build_graph(config: dict[str, Any], checkpointer=None):
     ]
 
     mcp_tools = get_mcp_tools()
-    all_tools = native_tools + mcp_tools
+    all_tools = native_tools + mcp_tools + get_mind_tools()
 
     return build_agent_graph(
         config,
